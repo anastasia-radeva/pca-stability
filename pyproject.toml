@@ -1,0 +1,18 @@
+[project]
+name = "pca-stability"
+version = "0.1.0"
+description = "A project for assessing the stability of PCA in population genetics."
+requires-python = ">=3.13"
+dependencies = [
+    "matplotlib>=3.10.9",
+    "msprime>=1.4.1",
+    "numpy>=2.4.4",
+    "pandas>=2.3.3",
+    "pyyaml>=6.0.3",
+    "scikit-learn>=1.8.0",
+    "scipy>=1.17.1",
+    "stdpopsim>=0.3.0",
+    "tskit",
+    # Also make sure to have the [smartpca package](git@github.com:DReichLab/EIG.git) installed and available in your Python environment.
+]
+
