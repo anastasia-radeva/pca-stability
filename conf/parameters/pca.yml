@@ -1,0 +1,9 @@
+numoutevec: 100  # number of eigenvectors to output.
+numoutlieriter: 0  # maximum number of outlier removal iterations
+numoutlierevec: 10  # number of principal components along which to remove outliers during each outlier removal iteration
+outliersigmathresh: 6  # number of standard deviations which an individual must exceed, along one of the top (numoutlierevec) principal components, in order for that individual to be removed as an outlier
+usenorm: "YES"  # whether to normalize each SNP by a quantity related to allele freq
+altnormstyle: "YES"  # Affects very subtle details in normalization formula
+lsqproject: "YES"  # PCA projections is carried out by solving least squares equations rather than an orthogonal projection step
+numchrom: 22  # The autosomes in the data set
+smartpca_executable: "/Users/anastasia/miniforge3/envs/eigensoft/bin/smartpca"

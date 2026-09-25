@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+import argparse
+import random
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pipeline.common import IndividualRecord, read_individual_records, write_individual_records, write_population_file
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_PREPROCESSED_ROOT = PROJECT_ROOT / "data" / "02_preprocessed"
+DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "data" / "03_resampled"
+DEFAULT_PERTURBED_ROOT = PROJECT_ROOT / "data" / "04_perturbed"
+
+
+@dataclass(frozen=True)
+class ResampledDataset:
+    dataset_dir: Path
+    ind: Path
+    geno: Path
+    snp: Path
+    poplist: Path
+    selection_count: int
+
+
+def _bootstrap_indices(rng: random.Random, population_size: int) -> list[int]:
+    if population_size < 1:
+        raise ValueError("Cannot bootstrap an empty dataset.")
+    return [rng.randrange(population_size) for _ in range(population_size)]
+
+
+def _write_bootstrapped_geno(source: Path, destination: Path, selected_indices: list[int]) -> None:
+    with source.open() as src, destination.open("w") as dst:
+        for line in src:
+            row = line.rstrip("\n")
+            dst.write("".join(row[index] for index in selected_indices) + "\n")
+
+
+def _bootstrap_individual_records(records: list[IndividualRecord], selected_indices: list[int]) -> list[IndividualRecord]:
+    bootstrapped: list[IndividualRecord] = []
+    duplicate_counts: dict[str, int] = {}
+    for resample_position, source_index in enumerate(selected_indices, start=1):
+        record = records[source_index]
+        count = duplicate_counts.get(record.sample_id, 0) + 1
+        duplicate_counts[record.sample_id] = count
+        sample_id = record.sample_id if count == 1 else f"{record.sample_id}_boot{count:02d}"
+        bootstrapped.append(IndividualRecord(sample_id=sample_id, sex=record.sex, population=record.population))
+    return bootstrapped
+
+
+def _group_by_population(records: list[IndividualRecord]) -> dict[str, list[int]]:
+    grouped: dict[str, list[int]] = {}
+    for index, record in enumerate(records):
+        grouped.setdefault(record.population, []).append(index)
+    return grouped
+
+
+def _stratified_bootstrap_indices(
+    rng: random.Random,
+    grouped_indices: dict[str, list[int]],
+) -> tuple[list[int], dict[str, int]]:
+    if not grouped_indices:
+        raise ValueError("Cannot bootstrap an empty dataset.")
+
+    per_population_count = min(len(indices) for indices in grouped_indices.values())
+    if per_population_count < 1:
+        raise ValueError("Cannot bootstrap an empty population.")
+
+    selected_indices: list[int] = []
+    selection_counts: dict[str, int] = {}
+    for population in sorted(grouped_indices):
+        indices = grouped_indices[population]
+        sampled = [indices[rng.randrange(len(indices))] for _ in range(per_population_count)]
+        selected_indices.extend(sampled)
+        selection_counts[population] = len(sampled)
+    return selected_indices, selection_counts
+
+
+def _is_holdout(record: IndividualRecord) -> bool:
+    return record.population.endswith("_holdout")
+
+
+def _write_resampled_dataset_to_dir(
+    scenario: str,
+    output_dir: Path,
+    *,
+    preprocessed_root: str | Path = DEFAULT_PREPROCESSED_ROOT,
+    seed: int = 1,
+    dry_run: bool = False,
+) -> ResampledDataset:
+    geno_in, snp_in, ind_in, poplist_in = load_preprocessed_inputs(scenario, preprocessed_root)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    source_records = read_individual_records(ind_in)
+    reference_records = [record for record in source_records if not _is_holdout(record)]
+    if not reference_records:
+        raise ValueError(f"No non-holdout individuals found for scenario '{scenario}'.")
+    grouped_reference_positions = _group_by_population(reference_records)
+    rng = random.Random(seed)
+    selected_source_positions, selection_counts = _stratified_bootstrap_indices(rng, grouped_reference_positions)
+    bootstrapped_records = _bootstrap_individual_records(
+        reference_records,
+        [position for position in selected_source_positions],
+    )
+    holdout_positions = [
+        index for index, record in enumerate(source_records) if _is_holdout(record)
+    ]
+    selected_source_positions.extend(holdout_positions)
+    bootstrapped_records.extend(source_records[index] for index in holdout_positions)
+
+    selection_count = len(selected_source_positions)
+    if not dry_run:
+        _write_bootstrapped_geno(geno_in, output_dir / "combined.geno", selected_source_positions)
+        shutil.copyfile(snp_in, output_dir / "combined.snp")
+        write_individual_records(bootstrapped_records, output_dir / "combined.ind")
+        shutil.copyfile(poplist_in, output_dir / "combined.pops")
+        (output_dir / "stage.txt").write_text("03_resampled\n")
+        (output_dir / "seed.txt").write_text(f"{seed}\n")
+        (output_dir / "bootstrap_counts.txt").write_text(
+            "\n".join(f"{population}\t{count}" for population, count in sorted(selection_counts.items())) + "\n"
+        )
+        (output_dir / "bootstrap_indices.txt").write_text(
+            "\n".join(str(index) for index in selected_source_positions) + "\n"
+        )
+    return ResampledDataset(
+        dataset_dir=output_dir,
+        ind=output_dir / "combined.ind",
+        geno=output_dir / "combined.geno",
+        snp=output_dir / "combined.snp",
+        poplist=output_dir / "combined.pops",
+        selection_count=selection_count,
+    )
+
+
+def _write_perturbed_baseline_copy(
+    source_dir: Path,
+    *,
+    scenario: str,
+    perturbed_root: str | Path = DEFAULT_PERTURBED_ROOT,
+    dry_run: bool = False,
+) -> Path:
+    destination_dir = Path(perturbed_root) / scenario / "unperturbed"
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    if not dry_run:
+        for filename in ("combined.geno", "combined.snp", "combined.ind", "combined.pops"):
+            shutil.copyfile(source_dir / filename, destination_dir / filename)
+        (destination_dir / "stage.txt").write_text("04_perturbed\n")
+    return destination_dir
+
+
+def load_preprocessed_inputs(scenario: str, preprocessed_root: str | Path = DEFAULT_PREPROCESSED_ROOT) -> tuple[Path, Path, Path, Path]:
+    root = Path(preprocessed_root) / scenario
+    geno = root / "combined.geno"
+    snp = root / "combined.snp"
+    ind = root / "combined.ind"
+    poplist = root / "combined.pops"
+    missing = [p for p in (geno, snp, ind, poplist) if not p.exists()]
+    if missing:
+        raise ValueError(f"Missing preprocessed inputs for '{scenario}': {', '.join(str(p) for p in missing)}")
+    return geno, snp, ind, poplist
+
+
+def write_resampled_dataset(
+    scenario: str,
+    *,
+    preprocessed_root: str | Path = DEFAULT_PREPROCESSED_ROOT,
+    output_root: str | Path = DEFAULT_OUTPUT_ROOT,
+    seed: int = 1,
+    dry_run: bool = False,
+) -> ResampledDataset:
+    output_dir = Path(output_root) / scenario / "resample_0001"
+    result = _write_resampled_dataset_to_dir(
+        scenario,
+        output_dir,
+        preprocessed_root=preprocessed_root,
+        seed=seed,
+        dry_run=dry_run,
+    )
+    _write_perturbed_baseline_copy(result.dataset_dir, scenario=scenario, dry_run=dry_run)
+    return result
+
+
+def write_resampled_datasets(
+    scenario: str,
+    *,
+    count: int,
+    preprocessed_root: str | Path = DEFAULT_PREPROCESSED_ROOT,
+    output_root: str | Path = DEFAULT_OUTPUT_ROOT,
+    perturbed_root: str | Path = DEFAULT_PERTURBED_ROOT,
+    seed: int = 1,
+    dry_run: bool = False,
+) -> list[ResampledDataset]:
+    if count < 1:
+        raise ValueError("--count must be at least 1.")
+
+    results: list[ResampledDataset] = []
+    scenario_root = Path(output_root) / scenario
+    for index in range(1, count + 1):
+        output_dir = scenario_root / f"resample_{index:04d}"
+        results.append(
+            _write_resampled_dataset_to_dir(
+                scenario,
+                output_dir,
+                preprocessed_root=preprocessed_root,
+                seed=seed + index - 1,
+                dry_run=dry_run,
+            )
+        )
+        if index == 1:
+            _write_perturbed_baseline_copy(
+                output_dir,
+                scenario=scenario,
+                perturbed_root=perturbed_root,
+                dry_run=dry_run,
+            )
+    return results
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Materialize the resampled dataset.")
+    parser.add_argument("--scenario", required=True)
+    parser.add_argument("--preprocessed-root", default=str(DEFAULT_PREPROCESSED_ROOT))
+    parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT))
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--count", type=int, default=1, help="Number of resampled datasets to create")
+    parser.add_argument("--dry-run", action="store_true")
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    results = write_resampled_datasets(
+        args.scenario,
+        count=args.count,
+        preprocessed_root=args.preprocessed_root,
+        output_root=args.output_root,
+        seed=args.seed,
+        dry_run=args.dry_run,
+    )
+    for result in results:
+        print(result.dataset_dir)
+
+
+if __name__ == "__main__":
+    main()

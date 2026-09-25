@@ -1,0 +1,798 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable
+
+import numpy as np
+import pandas as pd
+from scipy.stats import ks_2samp, wilcoxon
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_METRICS_ROOT = PROJECT_ROOT / "data" / "06_metrics"
+DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "data" / "07_report"
+
+METRIC_SPECS = (
+    {
+        "name": "explained_variance_ratios",
+        "label": "Explained variance ratios",
+        "kind": "multivariate",
+        "source": "single_result_metrics.explained_variance.records",
+        "value_column": "explained_variance_ratio",
+        "group_column": "pc",
+    },
+    {
+        "name": "pcs_to_explain",
+        "label": "PCs to explain variance threshold",
+        "kind": "scalar",
+        "source": "single_result_metrics.eigenvalues.pcs_to_explain",
+    },
+    {
+        "name": "principal_angle_smallest",
+        "label": "Smallest principal angle",
+        "kind": "scalar",
+        "source": "comparison_metrics.principal_angles.records",
+        "value_column": "angle_radians",
+        "reducer": "min",
+    },
+    {
+        "name": "principal_angle_average",
+        "label": "Average principal angle",
+        "kind": "scalar",
+        "source": "comparison_metrics.principal_angles.records",
+        "value_column": "angle_radians",
+        "reducer": "mean",
+    },
+    {
+        "name": "principal_angle_largest",
+        "label": "Largest principal angle",
+        "kind": "scalar",
+        "source": "comparison_metrics.principal_angles.records",
+        "value_column": "angle_radians",
+        "reducer": "max",
+    },
+    {
+        "name": "centroid_distances",
+        "label": "Distance of projection to pop centroids",
+        "kind": "scalar",
+        "source": "single_result_metrics.centroid_distances.records",
+        "value_column": "distance",
+    },
+    {
+        "name": "population_difference_scores",
+        "label": "Population difference scores",
+        "kind": "scalar",
+        "source": "single_result_metrics.popdifference.records",
+        "value_column": "chisq",
+    },
+    {
+        "name": "projected_mahalanobis_distance",
+        "label": "Projected-sample Mahalanobis distance",
+        "kind": "grouped_scalar",
+        "source": "single_result_metrics.projected_sample_distances.population_summary.records",
+        "value_column": "mean_mahalanobis_distance",
+        "group_column": "population",
+    },
+    {
+        "name": "projection_assignment_accuracy",
+        "label": "Projection source-population accuracy",
+        "kind": "grouped_scalar",
+        "source": "single_result_metrics.projected_sample_distances.population_summary.records",
+        "value_column": "source_population_nearest_accuracy",
+        "group_column": "population",
+    },
+    {
+        "name": "projection_distance_margin",
+        "label": "Projection Mahalanobis distance margin",
+        "kind": "grouped_scalar",
+        "source": "single_result_metrics.projected_sample_distances.population_summary.records",
+        "value_column": "mean_distance_margin",
+        "group_column": "population",
+    },
+)
+
+
+@dataclass(frozen=True)
+class ScenarioMetrics:
+    scenario: str
+    replicate_frames: dict[str, pd.DataFrame]
+    original_frames: dict[str, pd.DataFrame] = field(default_factory=dict)
+
+
+def load_json(path: str | Path) -> dict:
+    return json.loads(Path(path).read_text())
+
+
+def resolve_aggregate_path(
+    scenario: str,
+    *,
+    metrics_root: str | Path = DEFAULT_METRICS_ROOT,
+    perturbation: str = "unperturbed",
+) -> Path:
+    return Path(metrics_root) / scenario / perturbation / "aggregate_metrics.json"
+
+
+def discover_scenarios(metrics_root: str | Path) -> list[str]:
+    root = Path(metrics_root)
+    if not root.exists():
+        return []
+    scenarios = []
+    for scenario_dir in sorted(path for path in root.iterdir() if path.is_dir()):
+        if (scenario_dir / "unperturbed" / "aggregate_metrics.json").exists():
+            scenarios.append(scenario_dir.name)
+    return scenarios
+
+
+def extract_nested(source: dict, path: str) -> object | None:
+    value: object = source
+    for part in path.split("."):
+        if not isinstance(value, dict):
+            return None
+        value = value.get(part)
+    return value
+
+
+def aggregate_record_frames(records: list[dict], *, value_column: str, group_column) -> pd.DataFrame:
+    frame = pd.DataFrame(records)
+    if frame.empty or value_column not in frame:
+        return pd.DataFrame(columns=["feature", "value"])
+
+    frame = frame.copy()
+    frame[value_column] = pd.to_numeric(frame[value_column], errors="coerce")
+    if isinstance(group_column, tuple):
+        if any(column not in frame for column in group_column):
+            return pd.DataFrame(columns=["feature", "value"])
+        frame["feature"] = frame.loc[:, list(group_column)].astype(str).agg(" | ".join, axis=1)
+    else:
+        if group_column not in frame:
+            return pd.DataFrame(columns=["feature", "value"])
+        frame["feature"] = frame[group_column].astype(str)
+
+    frame = frame.dropna(subset=[value_column, "feature"])
+    return frame[["feature", value_column]].rename(columns={value_column: "value"})
+
+
+def extract_metric_frame(payload: dict, spec: dict) -> pd.DataFrame:
+    rows: list[pd.DataFrame] = []
+    for replicate in payload.get("summary", {}).get("replicates", []):
+        metrics_path = replicate.get("metrics_path")
+        if not metrics_path or not Path(metrics_path).exists():
+            continue
+        metrics = load_json(metrics_path)
+        source = extract_nested(metrics, spec["source"])
+        if isinstance(source, dict) and "records" in source:
+            source = source["records"]
+        if not isinstance(source, list):
+            continue
+        frame = aggregate_record_frames(
+            source,
+            value_column=spec["value_column"],
+            group_column=spec["group_column"],
+        )
+        if frame.empty:
+            continue
+        frame["replicate_name"] = replicate.get("replicate_name")
+        rows.append(frame)
+
+    if not rows:
+        return pd.DataFrame(columns=["replicate_name", "feature", "value"])
+    return pd.concat(rows, ignore_index=True)
+
+
+def extract_scalar_frame(payload: dict, spec: dict) -> pd.DataFrame:
+    rows: list[dict[str, object]] = []
+    for replicate in payload.get("summary", {}).get("replicates", []):
+        metrics_path = replicate.get("metrics_path")
+        if not metrics_path or not Path(metrics_path).exists():
+            continue
+        metrics = load_json(metrics_path)
+        value = extract_nested(metrics, spec["source"])
+        if isinstance(value, list) and spec.get("value_column"):
+            values = pd.to_numeric(
+                pd.DataFrame(value).get(spec["value_column"]),
+                errors="coerce",
+            ).dropna()
+            if values.empty:
+                continue
+            reducer = spec.get("reducer", "mean")
+            value = float(getattr(values, reducer)())
+        if value is None:
+            continue
+        numeric = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+        if pd.isna(numeric):
+            continue
+        rows.append({"replicate_name": replicate.get("replicate_name"), "value": float(numeric)})
+
+    if not rows:
+        return pd.DataFrame(columns=["replicate_name", "value"])
+    return pd.DataFrame(rows)
+
+
+def extract_grouped_scalar_frame(payload: dict, spec: dict) -> pd.DataFrame:
+    """Extract one population-level scalar summary per resample."""
+
+    rows: list[dict[str, object]] = []
+    for replicate in payload.get("summary", {}).get("replicates", []):
+        metrics_path = replicate.get("metrics_path")
+        if not metrics_path or not Path(metrics_path).exists():
+            continue
+        metrics = load_json(metrics_path)
+        source = extract_nested(metrics, spec["source"])
+        if isinstance(source, dict) and "records" in source:
+            source = source["records"]
+        if not isinstance(source, list):
+            continue
+        frame = pd.DataFrame(source)
+        group_column = spec["group_column"]
+        value_column = spec["value_column"]
+        if frame.empty or group_column not in frame or value_column not in frame:
+            continue
+        frame[value_column] = pd.to_numeric(frame[value_column], errors="coerce")
+        frame = frame.dropna(subset=[value_column, group_column])
+        rows.extend(
+            {
+                "replicate_name": replicate.get("replicate_name"),
+                "feature": str(row[group_column]),
+                "value": float(row[value_column]),
+            }
+            for _, row in frame.iterrows()
+        )
+    return pd.DataFrame(rows, columns=["replicate_name", "feature", "value"])
+
+
+def load_scenario_metrics(
+    scenario: str,
+    *,
+    metrics_root: str | Path = DEFAULT_METRICS_ROOT,
+    perturbation: str = "unperturbed",
+) -> ScenarioMetrics:
+    aggregate_path = resolve_aggregate_path(scenario, metrics_root=metrics_root, perturbation=perturbation)
+    if not aggregate_path.exists():
+        raise ValueError(f"Missing aggregate metrics for scenario '{scenario}': {aggregate_path}")
+    payload = load_json(aggregate_path)
+    replicate_frames = {
+        spec["name"]: (
+            extract_scalar_frame(payload, spec)
+            if spec["kind"] == "scalar"
+            else extract_grouped_scalar_frame(payload, spec)
+            if spec["kind"] == "grouped_scalar"
+            else extract_metric_frame(payload, spec)
+        )
+        for spec in METRIC_SPECS
+    }
+    original_frames: dict[str, pd.DataFrame] = {}
+    original_path = payload.get("original_metrics_path") or payload.get("summary", {}).get("original_metrics_path")
+    original_metrics = load_json(original_path) if original_path and Path(original_path).exists() else payload.get("original_metrics")
+    if isinstance(original_metrics, dict):
+        for spec in METRIC_SPECS:
+            source = extract_nested(original_metrics, spec["source"])
+            if isinstance(source, dict) and "records" in source:
+                source = source["records"]
+            if not isinstance(source, list):
+                continue
+            if spec["kind"] == "scalar":
+                column = spec.get("value_column")
+                values = pd.to_numeric(
+                    pd.DataFrame(source).get(column) if column else pd.Series(dtype=float),
+                    errors="coerce",
+                ).dropna()
+                if not values.empty:
+                    reducer = spec.get("reducer", "mean")
+                    original_frames[spec["name"]] = pd.DataFrame(
+                        {
+                            "replicate_name": ["__original__"],
+                            "value": [float(getattr(values, reducer)())],
+                        }
+                    )
+            else:
+                frame = aggregate_record_frames(
+                    source,
+                    value_column=spec["value_column"],
+                    group_column=spec["group_column"],
+                )
+                if not frame.empty:
+                    original_frames[spec["name"]] = frame
+    return ScenarioMetrics(
+        scenario=scenario,
+        replicate_frames=replicate_frames,
+        original_frames=original_frames,
+    )
+
+
+def summarize_distribution(frame: pd.DataFrame) -> dict[str, float | int | None]:
+    values = pd.to_numeric(frame.get("value"), errors="coerce").dropna() if not frame.empty else pd.Series(dtype=float)
+    if values.empty:
+        return {"n": 0, "mean": None, "sd": None, "median": None, "q025": None, "q975": None}
+    return {
+        "n": int(values.size),
+        "mean": float(values.mean()),
+        "sd": float(values.std(ddof=1)) if values.size > 1 else 0.0,
+        "median": float(values.median()),
+        "q025": float(values.quantile(0.025)),
+        "q975": float(values.quantile(0.975)),
+    }
+
+
+def scalar_empirical_comparison(scenario_values: np.ndarray, baseline_values: np.ndarray, *, n_boot: int = 5000, rng: np.random.Generator) -> dict[str, float | int | None]:
+    """Compare values from matching resamples with a signed-rank test.
+
+    The arrays are expected to be in replicate order.  Keeping the pairing is
+    important here: bootstrap variation shared by both runs is removed by the
+    per-replicate difference.
+    """
+
+    size = min(scenario_values.size, baseline_values.size)
+    if size == 0:
+        return {
+            "statistic": None,
+            "p_value": None,
+            "ci_low": None,
+            "ci_high": None,
+            "n_scenario": int(scenario_values.size),
+            "n_baseline": int(baseline_values.size),
+            "n_pairs": 0,
+        }
+
+    differences = scenario_values[:size] - baseline_values[:size]
+    observed = float(np.mean(differences))
+    nonzero = differences[~np.isclose(differences, 0.0)]
+    if nonzero.size == 0:
+        statistic, p_value = 0.0, 1.0
+    else:
+        result = wilcoxon(differences, alternative="two-sided", method="auto")
+        statistic, p_value = float(result.statistic), float(result.pvalue)
+    return {
+        "statistic": observed,
+        "p_value": p_value,
+        "ci_low": None,
+        "ci_high": None,
+        "n_scenario": int(scenario_values.size),
+        "n_baseline": int(baseline_values.size),
+        "n_pairs": int(size),
+        "test_statistic": statistic,
+    }
+
+
+def _paired_frames(
+    scenario_frame: pd.DataFrame,
+    baseline_frame: pd.DataFrame,
+    *,
+    feature: str | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return values aligned by bootstrap replicate (and optionally feature)."""
+
+    left = scenario_frame
+    right = baseline_frame
+    if feature is not None:
+        left = left[left["feature"] == feature]
+        right = right[right["feature"] == feature]
+    left = left[["replicate_name", "value"]].rename(columns={"value": "scenario"})
+    right = right[["replicate_name", "value"]].rename(columns={"value": "baseline"})
+    paired = left.merge(right, on="replicate_name", how="inner").dropna()
+    return (
+        paired["scenario"].to_numpy(dtype=float),
+        paired["baseline"].to_numpy(dtype=float),
+    )
+
+
+def distribution_empirical_comparison(
+    scenario_frame: pd.DataFrame,
+    baseline_frame: pd.DataFrame,
+    original_frame: pd.DataFrame | None = None,
+) -> dict[str, object]:
+    """Compare distributions within each resample, then compare those scores.
+
+    Each resample contributes a KS statistic for the perturbed/unperturbed
+    pair.  The null baseline is formed by comparing every unperturbed resample
+    to the original sample distribution, when it is available.
+    """
+
+    scores: list[float] = []
+    baseline_scores: list[float] = []
+    shared_replicates = sorted(set(scenario_frame["replicate_name"]) & set(baseline_frame["replicate_name"]))
+    for replicate in shared_replicates:
+        scenario_values = scenario_frame.loc[scenario_frame["replicate_name"] == replicate, "value"].to_numpy(dtype=float)
+        baseline_values = baseline_frame.loc[baseline_frame["replicate_name"] == replicate, "value"].to_numpy(dtype=float)
+        if scenario_values.size and baseline_values.size:
+            scores.append(float(ks_2samp(scenario_values, baseline_values).statistic))
+    if original_frame is not None and not original_frame.empty:
+        original_values = original_frame["value"].to_numpy(dtype=float)
+        for replicate in shared_replicates:
+            values = baseline_frame.loc[baseline_frame["replicate_name"] == replicate, "value"].to_numpy(dtype=float)
+            if values.size and original_values.size:
+                baseline_scores.append(float(ks_2samp(values, original_values).statistic))
+
+    if not scores or not baseline_scores:
+        return {
+            "statistic": None,
+            "p_value": None,
+            "n_pairs": 0,
+            "comparison_scores": scores,
+            "baseline_scores": baseline_scores,
+        }
+
+    result = scalar_empirical_comparison(
+        np.asarray(scores),
+        np.asarray(baseline_scores),
+        rng=np.random.default_rng(0),
+    )
+    return {**result, "comparison_scores": scores, "baseline_scores": baseline_scores}
+
+
+def multivariate_empirical_comparison(
+    scenario_frame: pd.DataFrame,
+    baseline_frame: pd.DataFrame,
+    *,
+    n_boot: int = 5000,
+    rng: np.random.Generator,
+) -> dict[str, object]:
+    scenario_pivot = scenario_frame.pivot_table(index="replicate_name", columns="feature", values="value", aggfunc="mean")
+    baseline_pivot = baseline_frame.pivot_table(index="replicate_name", columns="feature", values="value", aggfunc="mean")
+    shared_features = [feature for feature in baseline_pivot.columns if feature in scenario_pivot.columns]
+    if not shared_features:
+        return {
+            "statistic": None,
+            "p_value": None,
+            "ci_low": None,
+            "ci_high": None,
+            "n_scenario": int(scenario_pivot.shape[0]),
+            "n_baseline": int(baseline_pivot.shape[0]),
+        }
+
+    scenario_mat = scenario_pivot.reindex(columns=shared_features).dropna(axis=0, how="any").to_numpy(dtype=float)
+    baseline_mat = baseline_pivot.reindex(columns=shared_features).dropna(axis=0, how="any").to_numpy(dtype=float)
+    if scenario_mat.size == 0 or baseline_mat.size == 0:
+        return {
+            "statistic": None,
+            "p_value": None,
+            "ci_low": None,
+            "ci_high": None,
+            "n_scenario": int(scenario_mat.shape[0]),
+            "n_baseline": int(baseline_mat.shape[0]),
+        }
+
+    observed = scenario_mat.mean(axis=0) - baseline_mat.mean(axis=0)
+    observed_norm = float(np.linalg.norm(observed))
+    boot_norms = np.empty(n_boot, dtype=float)
+    boot_means = np.empty((n_boot, observed.shape[0]), dtype=float)
+    for i in range(n_boot):
+        s_idx = rng.choice(scenario_mat.shape[0], size=scenario_mat.shape[0], replace=True)
+        b_idx = rng.choice(baseline_mat.shape[0], size=baseline_mat.shape[0], replace=True)
+        diff = scenario_mat[s_idx].mean(axis=0) - baseline_mat[b_idx].mean(axis=0)
+        boot_means[i] = diff
+        boot_norms[i] = np.linalg.norm(diff)
+
+    p_value = float((boot_norms >= observed_norm).mean())
+    norms_ci = np.quantile(boot_norms, [0.025, 0.975])
+    mean_ci_low = np.quantile(boot_means, 0.025, axis=0)
+    mean_ci_high = np.quantile(boot_means, 0.975, axis=0)
+    return {
+        "statistic": observed_norm,
+        "p_value": p_value,
+        "ci_low": float(norms_ci[0]),
+        "ci_high": float(norms_ci[1]),
+        "mean_diff": observed.tolist(),
+        "mean_ci_low": mean_ci_low.tolist(),
+        "mean_ci_high": mean_ci_high.tolist(),
+        "n_scenario": int(scenario_mat.shape[0]),
+        "n_baseline": int(baseline_mat.shape[0]),
+        "feature_count": int(len(shared_features)),
+    }
+
+
+def build_distribution_table(scenarios: Iterable[ScenarioMetrics]) -> pd.DataFrame:
+    rows: list[dict[str, object]] = []
+    for scenario in scenarios:
+        for spec in METRIC_SPECS:
+            summary = summarize_distribution(scenario.replicate_frames[spec["name"]])
+            rows.append(
+                {
+                    "scenario": scenario.scenario,
+                    "metric": spec["label"],
+                    "kind": spec["kind"],
+                    **summary,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def compare_to_baseline(
+    baseline: ScenarioMetrics,
+    scenarios: Iterable[ScenarioMetrics],
+    *,
+    seed: int = 1,
+    n_boot: int = 5000,
+) -> pd.DataFrame:
+    rows: list[dict[str, object]] = []
+    rng = np.random.default_rng(seed)
+    for scenario in scenarios:
+        if scenario is baseline:
+            continue
+        for spec in METRIC_SPECS:
+            baseline_frame = baseline.replicate_frames[spec["name"]]
+            scenario_frame = scenario.replicate_frames[spec["name"]]
+            if spec["kind"] == "scalar":
+                scenario_values, baseline_values = _paired_frames(scenario_frame, baseline_frame)
+                result = scalar_empirical_comparison(scenario_values, baseline_values, n_boot=n_boot, rng=rng)
+                rows.append(
+                    {
+                        "scenario": scenario.scenario,
+                        "baseline": baseline.scenario,
+                        "metric": spec["label"],
+                        "kind": spec["kind"],
+                        "test": "bootstrap difference in means",
+                        **result,
+                    }
+                )
+            elif spec["kind"] == "grouped_scalar":
+                features = sorted(
+                    set(scenario_frame["feature"]) & set(baseline_frame["feature"])
+                )
+                for feature in features:
+                    scenario_values, baseline_values = _paired_frames(
+                        scenario_frame,
+                        baseline_frame,
+                        feature=feature,
+                    )
+                    result = scalar_empirical_comparison(
+                        scenario_values,
+                        baseline_values,
+                        n_boot=n_boot,
+                        rng=rng,
+                    )
+                    rows.append(
+                        {
+                            "scenario": scenario.scenario,
+                            "baseline": baseline.scenario,
+                            "metric": spec["label"],
+                            "kind": spec["kind"],
+                            "feature": feature,
+                            "test": "paired Wilcoxon signed-rank test",
+                            **result,
+                        }
+                    )
+            else:
+                original_frame = scenario.original_frames.get(spec["name"])
+                if original_frame is None:
+                    original_frame = baseline.original_frames.get(spec["name"])
+                result = distribution_empirical_comparison(
+                    scenario_frame,
+                    baseline_frame,
+                    original_frame,
+                )
+                rows.append(
+                    {
+                        "scenario": scenario.scenario,
+                        "baseline": baseline.scenario,
+                        "metric": spec["label"],
+                        "kind": spec["kind"],
+                        "test": "paired per-resample KS statistic with Wilcoxon signed-rank test",
+                        **result,
+                    }
+                )
+    return pd.DataFrame(rows)
+
+
+def build_population_projection_table(
+    baseline: ScenarioMetrics,
+    scenarios: Iterable[ScenarioMetrics],
+    comparison_table: pd.DataFrame,
+) -> pd.DataFrame:
+    """Build a compact table of population-level projection results."""
+
+    projection_names = {
+        "projected_mahalanobis_distance",
+        "projection_assignment_accuracy",
+        "projection_distance_margin",
+    }
+    rows: list[dict[str, object]] = []
+    for scenario in scenarios:
+        if scenario is baseline:
+            continue
+        for spec in METRIC_SPECS:
+            if spec["name"] not in projection_names:
+                continue
+            scenario_frame = scenario.replicate_frames[spec["name"]]
+            baseline_frame = baseline.replicate_frames[spec["name"]]
+            for population in sorted(
+                set(scenario_frame["feature"]) & set(baseline_frame["feature"])
+            ):
+                scenario_values, baseline_values = _paired_frames(
+                    scenario_frame,
+                    baseline_frame,
+                    feature=population,
+                )
+                if comparison_table.empty or "feature" not in comparison_table:
+                    match = pd.DataFrame()
+                else:
+                    match = comparison_table[
+                        (comparison_table["scenario"] == scenario.scenario)
+                        & (comparison_table["metric"] == spec["label"])
+                        & (comparison_table["feature"] == population)
+                    ]
+                result = match.iloc[0].to_dict() if not match.empty else {}
+                rows.append(
+                    {
+                        "scenario": scenario.scenario,
+                        "baseline": baseline.scenario,
+                        "population": population,
+                        "metric": spec["label"],
+                        "n_pairs": int(min(scenario_values.size, baseline_values.size)),
+                        "baseline_mean": float(np.mean(baseline_values)) if baseline_values.size else None,
+                        "scenario_mean": float(np.mean(scenario_values)) if scenario_values.size else None,
+                        "mean_difference": result.get("statistic"),
+                        "wilcoxon_statistic": result.get("test_statistic"),
+                        "p_value": result.get("p_value"),
+                    }
+                )
+    return pd.DataFrame(rows)
+
+
+def build_metric_summary_table(
+    scenarios: Iterable[ScenarioMetrics],
+    baseline: ScenarioMetrics,
+    comparison_table: pd.DataFrame,
+) -> pd.DataFrame:
+    """Summarize every configured metric at its natural feature resolution."""
+
+    comparison_lookup: dict[tuple[str, str, str | None], dict[str, object]] = {}
+    if not comparison_table.empty:
+        for row in comparison_table.to_dict(orient="records"):
+            comparison_lookup[
+                (str(row["scenario"]), str(row["metric"]), row.get("feature"))
+            ] = row
+
+    rows: list[dict[str, object]] = []
+    for scenario in scenarios:
+        for spec in METRIC_SPECS:
+            frame = scenario.replicate_frames[spec["name"]]
+            has_features = "feature" in frame.columns
+            groups = (
+                sorted(frame["feature"].dropna().unique())
+                if has_features
+                else [None]
+            )
+            if not groups:
+                groups = [None]
+            for feature in groups:
+                values = (
+                    frame.loc[frame["feature"] == feature, "value"]
+                    if feature is not None
+                    else frame["value"]
+                )
+                values = pd.to_numeric(values, errors="coerce").dropna()
+                comparison = comparison_lookup.get(
+                    (scenario.scenario, spec["label"], feature),
+                    {},
+                )
+                rows.append(
+                    {
+                        "scenario": scenario.scenario,
+                        "baseline": baseline.scenario,
+                        "metric": spec["label"],
+                        "feature": feature,
+                        "kind": spec["kind"],
+                        "n_resamples": int(values.size),
+                        "mean": float(values.mean()) if not values.empty else None,
+                        "sd": float(values.std(ddof=1)) if values.size > 1 else (
+                            0.0 if values.size == 1 else None
+                        ),
+                        "median": float(values.median()) if not values.empty else None,
+                        "q025": float(values.quantile(0.025)) if not values.empty else None,
+                        "q975": float(values.quantile(0.975)) if not values.empty else None,
+                        "paired_n": comparison.get("n_pairs"),
+                        "mean_difference_vs_baseline": comparison.get("statistic"),
+                        "wilcoxon_statistic": comparison.get("test_statistic"),
+                        "p_value": comparison.get("p_value"),
+                    }
+                )
+    return pd.DataFrame(rows)
+
+
+def write_table(frame: pd.DataFrame, path: str | Path) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frame.to_csv(path, sep="\t", index=False)
+    return path
+
+
+def build_report(
+    *,
+    baseline_scenario: str,
+    scenarios: list[str] | None = None,
+    metrics_root: str | Path = DEFAULT_METRICS_ROOT,
+    output_root: str | Path = DEFAULT_OUTPUT_ROOT,
+    perturbation: str = "unperturbed",
+    n_boot: int = 5000,
+) -> Path:
+    if scenarios is None:
+        scenarios = discover_scenarios(metrics_root)
+    if baseline_scenario not in scenarios:
+        scenarios = [baseline_scenario, *[scenario for scenario in scenarios if scenario != baseline_scenario]]
+
+    baseline = load_scenario_metrics(
+        baseline_scenario,
+        metrics_root=metrics_root,
+        perturbation="unperturbed",
+    )
+    loaded = [baseline]
+    loaded.extend(
+        load_scenario_metrics(
+            scenario,
+            metrics_root=metrics_root,
+            perturbation=perturbation,
+        )
+        for scenario in scenarios
+        if scenario != baseline_scenario or perturbation != "unperturbed"
+    )
+
+    output_dir = Path(output_root) / f"{baseline_scenario}_vs_baseline"
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    distribution_table = build_distribution_table(loaded)
+    comparison_table = compare_to_baseline(baseline, loaded, n_boot=n_boot)
+    projection_table = build_population_projection_table(
+        baseline,
+        loaded,
+        comparison_table,
+    )
+    metric_summary_table = build_metric_summary_table(
+        loaded,
+        baseline,
+        comparison_table,
+    )
+    payload = {
+        "baseline_scenario": baseline_scenario,
+        "scenarios": scenarios,
+        "n_boot": n_boot,
+        "distribution_table": distribution_table.to_dict(orient="records"),
+        "comparison_table": comparison_table.to_dict(orient="records"),
+        "population_projection_table": projection_table.to_dict(orient="records"),
+        "metric_summary_table": metric_summary_table.to_dict(orient="records"),
+    }
+
+    (output_dir / "report.json").write_text(json.dumps(payload, indent=2) + "\n")
+    write_table(distribution_table, output_dir / "distribution_summary.tsv")
+    write_table(comparison_table, output_dir / "baseline_comparison.tsv")
+    write_table(projection_table, output_dir / "population_projection_summary.tsv")
+    write_table(metric_summary_table, output_dir / "metric_summary.tsv")
+    return output_dir
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Aggregate replicate metrics and compare scenarios against a baseline with bootstrap inference."
+    )
+    parser.add_argument("--baseline-scenario", required=True, help="Scenario name used as the baseline reference.")
+    parser.add_argument(
+        "--scenario",
+        action="append",
+        dest="scenarios",
+        help="Scenario to include in the report. Repeat to compare multiple scenarios. Omit to scan the resample root.",
+    )
+    parser.add_argument("--metrics-root", default=str(DEFAULT_METRICS_ROOT), help="Root directory containing 06_metrics outputs.")
+    parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT), help="Directory where report tables should be written.")
+    parser.add_argument("--perturbation", default="unperturbed", help="Perturbation directory to read.")
+    parser.add_argument("--n-boot", type=int, default=5000, help="Bootstrap replicates used for comparisons.")
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    output_dir = build_report(
+        baseline_scenario=args.baseline_scenario,
+        scenarios=args.scenarios,
+        metrics_root=args.metrics_root,
+        output_root=args.output_root,
+        perturbation=args.perturbation,
+        n_boot=args.n_boot,
+    )
+    print(output_dir)
+
+
+if __name__ == "__main__":
+    main()
