@@ -95,16 +95,25 @@ def _write_resampled_dataset_to_dir(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     source_records = read_individual_records(ind_in)
-    reference_records = [record for record in source_records if not _is_holdout(record)]
+    reference_positions = [
+        index for index, record in enumerate(source_records) if not _is_holdout(record)
+    ]
+    reference_records = [source_records[index] for index in reference_positions]
     if not reference_records:
         raise ValueError(f"No non-holdout individuals found for scenario '{scenario}'.")
     grouped_reference_positions = _group_by_population(reference_records)
     rng = random.Random(seed)
-    selected_source_positions, selection_counts = _stratified_bootstrap_indices(rng, grouped_reference_positions)
+    selected_reference_positions, selection_counts = _stratified_bootstrap_indices(
+        rng,
+        grouped_reference_positions,
+    )
     bootstrapped_records = _bootstrap_individual_records(
         reference_records,
-        [position for position in selected_source_positions],
+        selected_reference_positions,
     )
+    selected_source_positions = [
+        reference_positions[position] for position in selected_reference_positions
+    ]
     holdout_positions = [
         index for index, record in enumerate(source_records) if _is_holdout(record)
     ]
