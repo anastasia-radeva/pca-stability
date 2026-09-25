@@ -179,23 +179,23 @@ def decode_gt_string(gt_string: str) -> str:
     """Convert one VCF genotype field into one EIGENSTRAT genotype character.
 
     This is a Python 3 port of the provided vcf2eigenstrat logic:
-    - 2 = homozygous reference
+    - 0 = homozygous reference
     - 1 = heterozygous
-    - 0 = homozygous alternate
+    - 2 = homozygous alternate
     - 9 = missing or unsupported
     """
 
     genotype = gt_string.split(":")[0].replace("|", "/")
     if genotype == "0":
-        return "2"
-    if genotype == "1":
         return "0"
-    if genotype == "0/0":
+    if genotype == "1":
         return "2"
+    if genotype == "0/0":
+        return "0"
     if genotype in {"0/1", "1/0"}:
         return "1"
     if genotype == "1/1":
-        return "0"
+        return "2"
     return "9"
 
 
