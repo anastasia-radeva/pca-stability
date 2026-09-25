@@ -190,7 +190,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=1,
         help="Number of resamples to process concurrently; 1 disables parallelism.",
     )
-    parser.add_argument("--holdout-count", type=int, default=50)
+    parser.add_argument(
+        "--holdout-count",
+        type=int,
+        default=None,
+        help="Individuals held out per population; defaults to one third, rounded down (minimum one).",
+    )
     parser.add_argument("--holdout-seed", type=int)
     parser.add_argument("--perturbation", default="unperturbed")
     parser.add_argument("--population")

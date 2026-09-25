@@ -96,7 +96,7 @@ def write_pop_file(populations: list[str], pop_path: str | Path) -> Path:
 def split_rows_by_population(
     individual_rows: list[tuple[str, str, str]],
     *,
-    holdout_count: int,
+    holdout_count: int | None,
     seed: int,
     projected_suffix: str = "_holdout",
 ) -> tuple[list[tuple[str, str, str]], list[int], list[int]]:
@@ -111,12 +111,17 @@ def split_rows_by_population(
     holdout_indices: list[int] = []
     for population in sorted(grouped):
         indices = list(grouped[population])
-        if holdout_count >= len(indices):
+        population_holdout_count = (
+            holdout_count
+            if holdout_count is not None
+            else max(1, len(indices) // 3)
+        )
+        if population_holdout_count >= len(indices):
             raise ValueError(
                 f"Population '{population}' has {len(indices)} individuals, "
-                f"but --holdout-count requested {holdout_count}."
+                f"but the holdout count is {population_holdout_count}."
             )
-        held_out = set(rng.sample(indices, k=holdout_count))
+        held_out = set(rng.sample(indices, k=population_holdout_count))
         holdout_indices.extend(index for index in indices if index in held_out)
         reference_indices.extend(index for index in indices if index not in held_out)
 
@@ -272,7 +277,7 @@ def preprocess_scenario(
     *,
     config_path: str | Path = DEFAULT_CONFIG_PATH,
     data_root: str | Path = DEFAULT_DATA_ROOT,
-    holdout_count: int = 50,
+    holdout_count: int | None = None,
     holdout_seed: int | None = None,
 ) -> Path:
     """Convert simulations into reference and holdout EIGENSTRAT datasets."""
@@ -352,7 +357,12 @@ def preprocess_scenario(
                 f"individuals_total: {len(individual_rows)}",
                 f"individuals_reference: {len(reference_indices)}",
                 f"individuals_holdout: {len(holdout_indices)}",
-                f"holdout_count_per_population: {holdout_count}",
+                "holdout_count_per_population: "
+                + (
+                    "one third (rounded down, minimum one)"
+                    if holdout_count is None
+                    else str(holdout_count)
+                ),
                 f"holdout_seed: {split_seed}",
                 f"populations: {len(scenario['individuals'])}",
                 f"total_sites: {total_written}",
@@ -380,8 +390,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--holdout-count",
         type=int,
-        default=50,
-        help="Number of individuals per population to write to combined_holdout.*",
+        default=None,
+        help="Individuals held out per population; defaults to one third, rounded down (minimum one).",
     )
     parser.add_argument(
         "--holdout-seed",

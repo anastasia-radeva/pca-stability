@@ -70,8 +70,6 @@ run_scenario() {
     done
 }
 
-# Keep this POSIX-compatible with macOS's default Bash 3.2; associative arrays
-# (declare -A) are only available in Bash 4 and newer.
 run_scenario OutOfAfrica_3G09_chr22 YRI CEU CHB
-run_scenario PapuansOutOfAfrica_10J19_chr22 YRI CEU CHB Papuan DenA NeaA Den1 Den2 Nea1 Ghost
-run_scenario AncientEurope_4A21_chr22 OOA NE WE CHG ANA WHG EHG YAM NEO Bronze
+# run_scenario PapuansOutOfAfrica_10J19_chr22 YRI CEU CHB Papuan DenA NeaA Den1 Den2 Nea1 Ghost
+# run_scenario AncientEurope_4A21_chr22 OOA NE WE CHG ANA WHG EHG YAM NEO Bronze
