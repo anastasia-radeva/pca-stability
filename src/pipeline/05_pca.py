@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -136,7 +137,10 @@ def write_smartpca_config(paths: PCAPaths, pca_params: dict, destination: str | 
 def run_smartpca(paths: PCAPaths, pca_params: dict) -> Path:
     """Execute smartpca on the preprocessed dataset."""
 
-    executable = pca_params.get("smartpca_executable", "smartpca")
+    executable = os.environ.get(
+        "SMARTPCA_EXECUTABLE",
+        str(pca_params.get("smartpca_executable", "smartpca")),
+    )
     par_path = write_smartpca_config(paths, pca_params, paths.log.with_suffix(".par"))
     with paths.log.open("w") as log_handle:
         subprocess.run(
