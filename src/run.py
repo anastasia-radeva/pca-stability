@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime
 import json
+import time
 from pathlib import Path
 
 from pipeline import preprocess, pca, report, simulate
@@ -58,6 +59,23 @@ def _run_resample(
     replicate_name = resample_dir.name
     perturbation_label = args.perturbation_label or args.perturbation
     outputs: list[Path] = []
+
+    if args.workers > 1:
+        worker_log = (
+            data_root
+            / "logs"
+            / f"{args.scenario}_{args.timestamp}_{perturbation_label}_{replicate_name}.log"
+        )
+        configure_stage_logging(
+            f"resample-{replicate_name}",
+            args.scenario,
+            data_root / "logs",
+            log_file=worker_log,
+            no_color=args.no_color,
+        )
+
+    stage_started = time.perf_counter()
+    LOGGER.info("[%s] PCA: fitting baseline on unperturbed data", replicate_name)
     unperturbed_pca = (
         data_root / "05_pca" / args.scenario / "unperturbed" / args.timestamp / replicate_name
     )
@@ -76,6 +94,12 @@ def _run_resample(
         outputs.append(unperturbed_pca)
     else:
         LOGGER.info("%s: reusing baseline PCA", replicate_name)
+    LOGGER.info(
+        "[%s] Baseline PCA ready (%.1fs): %s",
+        replicate_name,
+        time.perf_counter() - stage_started,
+        unperturbed_pca,
+    )
 
     if pca_only or args.perturbation == "unperturbed":
         if args.perturbation == "unperturbed":
@@ -92,6 +116,8 @@ def _run_resample(
         if pca_only and not perturbed_dir.is_dir():
             raise ValueError(f"Missing saved perturbed resample for PCA rerun: {perturbed_dir}")
     else:
+        stage_started = time.perf_counter()
+        LOGGER.info("[%s] Perturbation: applying %s", replicate_name, perturbation_label)
         perturbed = perturb_stage.perturb_dataset(
             args.scenario,
             resampled_root=data_root / "03_resampled",
@@ -109,7 +135,15 @@ def _run_resample(
         )
         perturbed_dir = perturbed.dataset_dir
         outputs.append(perturbed_dir)
+        LOGGER.info(
+            "[%s] Perturbation complete (%.1fs): %s",
+            replicate_name,
+            time.perf_counter() - stage_started,
+            perturbed_dir,
+        )
 
+    stage_started = time.perf_counter()
+    LOGGER.info("[%s] PCA: fitting %s data", replicate_name, perturbation_label)
     perturbed_pca = pca.run_pca_stage(
         args.scenario,
         pca_config_path=args.pca_config,
@@ -122,8 +156,16 @@ def _run_resample(
         dry_run=args.dry_run,
     )
     outputs.append(perturbed_pca)
+    LOGGER.info(
+        "[%s] Perturbed PCA complete (%.1fs): %s",
+        replicate_name,
+        time.perf_counter() - stage_started,
+        perturbed_pca,
+    )
 
     metric_root = data_root / "06_metrics"
+    stage_started = time.perf_counter()
+    LOGGER.info("[%s] Metrics: summarizing perturbed PCA", replicate_name)
     perturbed_metric = metrics_stage.summarise_single_result(
         f"{args.scenario}/{perturbation_label}/{args.timestamp}/{replicate_name}",
         pca_root=data_root / "05_pca",
@@ -134,6 +176,7 @@ def _run_resample(
         write_tsv=args.write_tsv,
         variance_threshold=args.variance_threshold,
     )
+    LOGGER.info("[%s] Metrics: summarizing unperturbed baseline PCA", replicate_name)
     unperturbed_metric = metrics_stage.summarise_single_result(
         f"{args.scenario}/unperturbed/{args.timestamp}/{replicate_name}",
         pca_root=data_root / "05_pca",
@@ -143,6 +186,11 @@ def _run_resample(
         pc_count=args.pc_count,
         write_tsv=args.write_tsv,
         variance_threshold=args.variance_threshold,
+    )
+    LOGGER.info(
+        "[%s] Metrics complete (%.1fs)",
+        replicate_name,
+        time.perf_counter() - stage_started,
     )
     return (
         outputs,
@@ -229,6 +277,8 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
 
     jobs = [(args, resample_dir, index) for index, resample_dir in enumerate(resample_dirs)]
     LOGGER.info("[4-6/7] Processing %d resamples with %d worker(s)", len(jobs), args.workers)
+    if args.workers > 1:
+        LOGGER.info("Each worker writes detailed PCA/metrics progress to %s/logs", data_root)
     if args.workers == 1:
         results = []
         for index, job in enumerate(jobs, start=1):
@@ -251,7 +301,8 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
     for result in results:
         outputs.extend(result[0])
 
-    LOGGER.info("[7/7] Aggregating metrics and generating report")
+    stage_started = time.perf_counter()
+    LOGGER.info("[7/7] Aggregating per-resample metrics")
     _write_aggregate_metrics(
         args.scenario,
         "unperturbed",
@@ -266,6 +317,8 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
         data_root / "06_metrics",
         args.timestamp,
     )
+    LOGGER.info("[7/7] Aggregate metrics written")
+    LOGGER.info("[7/7] Creating statistical report")
     outputs.append(
         report.build_report(
             baseline_scenario=args.scenario,
@@ -277,7 +330,12 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
             timestamp=args.timestamp,
         )
     )
-    LOGGER.info("Run complete: %s", outputs[-1])
+    LOGGER.info(
+        "[7/7] Report created in %.1fs: %s",
+        time.perf_counter() - stage_started,
+        outputs[-1],
+    )
+    LOGGER.info("Run complete")
     return outputs
 
 
