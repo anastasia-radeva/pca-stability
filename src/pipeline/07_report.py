@@ -112,17 +112,25 @@ def resolve_aggregate_path(
     *,
     metrics_root: str | Path = DEFAULT_METRICS_ROOT,
     perturbation: str = "unperturbed",
+    timestamp: str | None = None,
 ) -> Path:
-    return Path(metrics_root) / scenario / perturbation / "aggregate_metrics.json"
+    path = Path(metrics_root) / scenario / perturbation
+    if timestamp:
+        path /= timestamp
+    return path / "aggregate_metrics.json"
 
 
-def discover_scenarios(metrics_root: str | Path) -> list[str]:
+def discover_scenarios(metrics_root: str | Path, timestamp: str | None = None) -> list[str]:
     root = Path(metrics_root)
     if not root.exists():
         return []
     scenarios = []
     for scenario_dir in sorted(path for path in root.iterdir() if path.is_dir()):
-        if (scenario_dir / "unperturbed" / "aggregate_metrics.json").exists():
+        aggregate_path = scenario_dir / "unperturbed"
+        if timestamp:
+            aggregate_path /= timestamp
+        aggregate_path /= "aggregate_metrics.json"
+        if aggregate_path.exists():
             scenarios.append(scenario_dir.name)
     return scenarios
 
@@ -249,8 +257,14 @@ def load_scenario_metrics(
     *,
     metrics_root: str | Path = DEFAULT_METRICS_ROOT,
     perturbation: str = "unperturbed",
+    timestamp: str | None = None,
 ) -> ScenarioMetrics:
-    aggregate_path = resolve_aggregate_path(scenario, metrics_root=metrics_root, perturbation=perturbation)
+    aggregate_path = resolve_aggregate_path(
+        scenario,
+        metrics_root=metrics_root,
+        perturbation=perturbation,
+        timestamp=timestamp,
+    )
     if not aggregate_path.exists():
         raise ValueError(f"Missing aggregate metrics for scenario '{scenario}': {aggregate_path}")
     payload = load_json(aggregate_path)
@@ -708,9 +722,10 @@ def build_report(
     output_root: str | Path = DEFAULT_OUTPUT_ROOT,
     perturbation: str = "unperturbed",
     n_boot: int = 5000,
+    timestamp: str | None = None,
 ) -> Path:
     if scenarios is None:
-        scenarios = discover_scenarios(metrics_root)
+        scenarios = discover_scenarios(metrics_root, timestamp=timestamp)
     if baseline_scenario not in scenarios:
         scenarios = [baseline_scenario, *[scenario for scenario in scenarios if scenario != baseline_scenario]]
 
@@ -718,6 +733,7 @@ def build_report(
         baseline_scenario,
         metrics_root=metrics_root,
         perturbation="unperturbed",
+        timestamp=timestamp,
     )
     loaded = [baseline]
     loaded.extend(
@@ -725,12 +741,15 @@ def build_report(
             scenario,
             metrics_root=metrics_root,
             perturbation=perturbation,
+            timestamp=timestamp,
         )
         for scenario in scenarios
         if scenario != baseline_scenario or perturbation != "unperturbed"
     )
 
-    output_dir = Path(output_root) / f"{baseline_scenario}_vs_baseline"
+    output_dir = Path(output_root) / baseline_scenario / perturbation
+    if timestamp:
+        output_dir /= timestamp
     output_dir.mkdir(parents=True, exist_ok=True)
 
     distribution_table = build_distribution_table(loaded)
@@ -778,6 +797,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT), help="Directory where report tables should be written.")
     parser.add_argument("--perturbation", default="unperturbed", help="Perturbation directory to read.")
     parser.add_argument("--n-boot", type=int, default=5000, help="Bootstrap replicates used for comparisons.")
+    parser.add_argument("--timestamp", help="Run timestamp used for metrics and report output")
     return parser
 
 
@@ -790,6 +810,7 @@ def main() -> None:
         output_root=args.output_root,
         perturbation=args.perturbation,
         n_boot=args.n_boot,
+        timestamp=args.timestamp,
     )
     print(output_dir)
 

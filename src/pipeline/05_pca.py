@@ -195,13 +195,52 @@ def run_pca_stage(
     perturbation: str = "unperturbed",
     output_root: str | Path = DEFAULT_OUTPUT_ROOT,
     dry_run: bool = False,
+    input_dir: str | Path | None = None,
+    timestamp: str | None = None,
+    resample_name: str | None = None,
 ) -> Path:
     """Run the PCA stage for one stdpopsim scenario."""
 
     pca_params = get_pca_parameters(pca_config_path)
     run_params = dict(pca_params)
-    paths = find_perturbed_paths(dictionary_name, perturbation=perturbation, perturbed_root=input_root)
+    if input_dir is None and timestamp:
+        input_dir = Path(input_root) / dictionary_name / perturbation / timestamp
+        if resample_name:
+            input_dir /= resample_name
+    if input_dir is not None:
+        source_dir = Path(input_dir)
+        input_paths = {
+            name: source_dir / name
+            for name in ("combined.geno", "combined.snp", "combined.ind", "combined.pops")
+        }
+        missing = [path for path in input_paths.values() if not path.exists()]
+        if missing:
+            raise ValueError(f"Missing PCA input files: {', '.join(map(str, missing))}")
+        paths = PCAPaths(
+            geno=input_paths["combined.geno"],
+            snp=input_paths["combined.snp"],
+            ind=input_paths["combined.ind"],
+            evec=Path(),
+            eval=Path(),
+            log=Path(),
+            poplist_path=input_paths["combined.pops"],
+            populations=tuple(
+                line.strip()
+                for line in input_paths["combined.pops"].read_text().splitlines()
+                if line.strip()
+            ),
+        )
+    else:
+        paths = find_perturbed_paths(
+            dictionary_name,
+            perturbation=perturbation,
+            perturbed_root=input_root,
+        )
     out_dir = Path(output_root) / dictionary_name / perturbation
+    if timestamp:
+        out_dir /= timestamp
+    if resample_name:
+        out_dir /= resample_name
     out_dir.mkdir(parents=True, exist_ok=True)
     poplist_path = out_dir / "combined.pops"
     poplist_path.write_text("\n".join(_non_holdout_populations(paths.poplist_path)) + "\n")
@@ -245,7 +284,43 @@ def run_pca_for_all_resamples(
     resampled_root: str | Path = DEFAULT_RESAMPLED_ROOT,
     output_root: str | Path = DEFAULT_OUTPUT_ROOT,
     dry_run: bool = False,
+    timestamp: str | None = None,
 ) -> list[Path]:
+    if timestamp:
+        resample_root = Path(resampled_root) / dictionary_name / timestamp
+        resample_dirs = sorted(
+            path
+            for path in resample_root.iterdir()
+            if path.is_dir() and re.fullmatch(r"resample_\d{4}", path.name)
+        ) if resample_root.is_dir() else []
+        if not resample_dirs:
+            raise ValueError(f"No resamples found for timestamp '{timestamp}' in {resample_root}")
+        outputs = []
+        for resample_dir in resample_dirs:
+            input_dir = resample_dir
+            if perturbation != "unperturbed":
+                input_dir = (
+                    Path(input_root)
+                    / dictionary_name
+                    / perturbation
+                    / timestamp
+                    / resample_dir.name
+                )
+            outputs.append(
+                run_pca_stage(
+                    dictionary_name,
+                    pca_config_path=pca_config_path,
+                    input_root=input_root,
+                    perturbation=perturbation,
+                    output_root=output_root,
+                    dry_run=dry_run,
+                    input_dir=input_dir,
+                    timestamp=timestamp,
+                    resample_name=resample_dir.name,
+                )
+            )
+        return outputs
+
     perturbation_root = Path(input_root) / dictionary_name / perturbation
     if not perturbation_root.exists():
         raise ValueError(f"Missing perturbed inputs for '{dictionary_name}': {perturbation_root}")
@@ -298,6 +373,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--input-root", default=str(DEFAULT_PERTURBED_ROOT), help="Root directory containing EIGENSTRAT inputs")
     parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT), help="Root directory for PCA outputs")
     parser.add_argument("--perturbation", default="unperturbed", help="Perturbation name under the scenario directory")
+    parser.add_argument("--timestamp", help="Run timestamp for inputs and outputs")
+    parser.add_argument("--resample-name", help="Optional resample_XXXX directory")
     parser.add_argument("--all-resamples", action="store_true", help="Run PCA for every resample_* directory under the scenario")
     parser.add_argument("--dry-run", action="store_true", help="Write the par file and metadata without running smartpca")
     return parser
@@ -316,6 +393,7 @@ def main() -> None:
             resampled_root=DEFAULT_RESAMPLED_ROOT,
             output_root=args.output_root,
             dry_run=args.dry_run,
+            timestamp=args.timestamp,
         )
         for output_dir in output_dirs:
             print(output_dir)
@@ -327,6 +405,8 @@ def main() -> None:
             perturbation=args.perturbation,
             output_root=args.output_root,
             dry_run=args.dry_run,
+            timestamp=args.timestamp,
+            resample_name=args.resample_name,
         )
         print(output_dir)
 

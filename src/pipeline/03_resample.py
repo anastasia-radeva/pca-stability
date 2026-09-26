@@ -13,7 +13,6 @@ from pipeline.common import IndividualRecord, read_individual_records, write_ind
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PREPROCESSED_ROOT = PROJECT_ROOT / "data" / "02_preprocessed"
 DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "data" / "03_resampled"
-DEFAULT_PERTURBED_ROOT = PROJECT_ROOT / "data" / "04_perturbed"
 
 
 @dataclass(frozen=True)
@@ -90,8 +89,13 @@ def _write_resampled_dataset_to_dir(
     preprocessed_root: str | Path = DEFAULT_PREPROCESSED_ROOT,
     seed: int = 1,
     dry_run: bool = False,
+    timestamp: str | None = None,
 ) -> ResampledDataset:
-    geno_in, snp_in, ind_in, poplist_in = load_preprocessed_inputs(scenario, preprocessed_root)
+    geno_in, snp_in, ind_in, poplist_in = load_preprocessed_inputs(
+        scenario,
+        preprocessed_root,
+        timestamp=timestamp,
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
 
     source_records = read_individual_records(ind_in)
@@ -144,24 +148,15 @@ def _write_resampled_dataset_to_dir(
     )
 
 
-def _write_perturbed_baseline_copy(
-    source_dir: Path,
-    *,
+def load_preprocessed_inputs(
     scenario: str,
-    perturbed_root: str | Path = DEFAULT_PERTURBED_ROOT,
-    dry_run: bool = False,
-) -> Path:
-    destination_dir = Path(perturbed_root) / scenario / "unperturbed"
-    destination_dir.mkdir(parents=True, exist_ok=True)
-    if not dry_run:
-        for filename in ("combined.geno", "combined.snp", "combined.ind", "combined.pops"):
-            shutil.copyfile(source_dir / filename, destination_dir / filename)
-        (destination_dir / "stage.txt").write_text("04_perturbed\n")
-    return destination_dir
-
-
-def load_preprocessed_inputs(scenario: str, preprocessed_root: str | Path = DEFAULT_PREPROCESSED_ROOT) -> tuple[Path, Path, Path, Path]:
+    preprocessed_root: str | Path = DEFAULT_PREPROCESSED_ROOT,
+    *,
+    timestamp: str | None = None,
+) -> tuple[Path, Path, Path, Path]:
     root = Path(preprocessed_root) / scenario
+    if timestamp is not None:
+        root /= timestamp
     geno = root / "combined.geno"
     snp = root / "combined.snp"
     ind = root / "combined.ind"
@@ -179,16 +174,20 @@ def write_resampled_dataset(
     output_root: str | Path = DEFAULT_OUTPUT_ROOT,
     seed: int = 1,
     dry_run: bool = False,
+    timestamp: str | None = None,
 ) -> ResampledDataset:
-    output_dir = Path(output_root) / scenario / "resample_0001"
+    output_dir = Path(output_root) / scenario
+    if timestamp is not None:
+        output_dir /= timestamp
+    output_dir /= "resample_0001"
     result = _write_resampled_dataset_to_dir(
         scenario,
         output_dir,
         preprocessed_root=preprocessed_root,
         seed=seed,
         dry_run=dry_run,
+        timestamp=timestamp,
     )
-    _write_perturbed_baseline_copy(result.dataset_dir, scenario=scenario, dry_run=dry_run)
     return result
 
 
@@ -198,15 +197,17 @@ def write_resampled_datasets(
     count: int,
     preprocessed_root: str | Path = DEFAULT_PREPROCESSED_ROOT,
     output_root: str | Path = DEFAULT_OUTPUT_ROOT,
-    perturbed_root: str | Path = DEFAULT_PERTURBED_ROOT,
     seed: int = 1,
     dry_run: bool = False,
+    timestamp: str | None = None,
 ) -> list[ResampledDataset]:
     if count < 1:
         raise ValueError("--count must be at least 1.")
 
     results: list[ResampledDataset] = []
     scenario_root = Path(output_root) / scenario
+    if timestamp is not None:
+        scenario_root /= timestamp
     for index in range(1, count + 1):
         output_dir = scenario_root / f"resample_{index:04d}"
         results.append(
@@ -216,15 +217,9 @@ def write_resampled_datasets(
                 preprocessed_root=preprocessed_root,
                 seed=seed + index - 1,
                 dry_run=dry_run,
+                timestamp=timestamp,
             )
         )
-        if index == 1:
-            _write_perturbed_baseline_copy(
-                output_dir,
-                scenario=scenario,
-                perturbed_root=perturbed_root,
-                dry_run=dry_run,
-            )
     return results
 
 
@@ -235,6 +230,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT))
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--count", type=int, default=1, help="Number of resampled datasets to create")
+    parser.add_argument("--timestamp", help="Run identifier used for input and output directories")
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -248,6 +244,7 @@ def main() -> None:
         output_root=args.output_root,
         seed=args.seed,
         dry_run=args.dry_run,
+        timestamp=args.timestamp,
     )
     for result in results:
         print(result.dataset_dir)

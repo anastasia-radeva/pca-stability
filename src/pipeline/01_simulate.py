@@ -45,7 +45,7 @@ def build_output_dir(
 ) -> Path:
     """Build the timestamped output directory name requested by the user."""
 
-    timestamp = timestamp or datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = timestamp or datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     output_dir = Path(output_root) / f"{dictionary_name}/{timestamp}"
     output_dir.mkdir(parents=True, exist_ok=False)
     return output_dir
@@ -113,11 +113,12 @@ def run_scenario(
     seed: int | None = None,
     cache_dir: str | Path = DEFAULT_CACHE_DIR,
     dry_run: bool = False,
+    timestamp: str | None = None,
 ) -> Path:
     """Run one scenario through the stdpopsim command line."""
 
     scenario = get_scenario(dictionary_name, config_path)
-    output_dir = build_output_dir(dictionary_name, output_root)
+    output_dir = build_output_dir(dictionary_name, output_root, timestamp)
     Path(cache_dir).mkdir(parents=True, exist_ok=True)
     resolved_seed = resolve_seed(scenario, seed)
 
@@ -156,6 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT), help="Parent directory for outputs")
     parser.add_argument("--cache-dir", default=str(DEFAULT_CACHE_DIR), help="stdpopsim cache directory")
     parser.add_argument("--seed", type=int, help="Optional random seed")
+    parser.add_argument("--timestamp", help="Run identifier for this output directory")
     parser.add_argument("--dry-run", action="store_true", help="Write files but do not execute stdpopsim")
     return parser
 
@@ -171,6 +173,7 @@ def main() -> None:
         seed=args.seed,
         cache_dir=args.cache_dir,
         dry_run=args.dry_run,
+        timestamp=args.timestamp,
     )
     print(output_dir)
 

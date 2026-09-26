@@ -47,7 +47,11 @@ def get_scenario(dictionary_name: str, config_path: str | Path = DEFAULT_CONFIG_
     return scenario
 
 
-def find_simulation_directories(dictionary_name: str, data_root: str | Path = DEFAULT_DATA_ROOT) -> list[Path]:
+def find_simulation_directories(
+    dictionary_name: str,
+    data_root: str | Path = DEFAULT_DATA_ROOT,
+    timestamp: str | None = None,
+) -> list[Path]:
     """Find all timestamped simulation folders for one scenario."""
 
     root = Path(data_root)
@@ -55,9 +59,13 @@ def find_simulation_directories(dictionary_name: str, data_root: str | Path = DE
     if not scenario_root.exists():
         raise ValueError(f"No simulation directory found for '{dictionary_name}' under {root / '01_simulated'}.")
 
-    directories = sorted(
-        path for path in scenario_root.iterdir() if path.is_dir() and (path / "simulation.ts").exists()
-    )
+    if timestamp is not None:
+        directories = [scenario_root / timestamp]
+    else:
+        directories = sorted(
+            path for path in scenario_root.iterdir() if path.is_dir() and (path / "simulation.ts").exists()
+        )
+    directories = [path for path in directories if path.is_dir() and (path / "simulation.ts").exists()]
     if not directories:
         raise ValueError(f"No simulation.ts files found for '{dictionary_name}' in {scenario_root}.")
     return directories
@@ -279,12 +287,15 @@ def preprocess_scenario(
     data_root: str | Path = DEFAULT_DATA_ROOT,
     holdout_count: int | None = None,
     holdout_seed: int | None = None,
+    timestamp: str | None = None,
 ) -> Path:
     """Convert simulations into reference and holdout EIGENSTRAT datasets."""
 
     scenario = get_scenario(dictionary_name, config_path)
-    simulation_directories = find_simulation_directories(dictionary_name, data_root)
+    simulation_directories = find_simulation_directories(dictionary_name, data_root, timestamp)
     output_dir = Path(data_root) / "02_preprocessed" / dictionary_name
+    if timestamp is not None:
+        output_dir /= timestamp
     output_dir.mkdir(parents=True, exist_ok=True)
     temp_dir = output_dir / "_tmp_vcf"
     temp_dir.mkdir(parents=True, exist_ok=True)
@@ -385,6 +396,7 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Scenario name from conf/parameters/stdpopsim.yml",
     )
+    parser.add_argument("--timestamp", help="Use the simulation and preprocessing run with this timestamp")
     parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="Path to the stdpopsim YAML config")
     parser.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT), help="Root directory containing stdpopsim outputs")
     parser.add_argument(
@@ -411,6 +423,7 @@ def main() -> None:
         data_root=args.data_root,
         holdout_count=args.holdout_count,
         holdout_seed=args.holdout_seed,
+        timestamp=args.timestamp,
     )
     print(output_dir)
 

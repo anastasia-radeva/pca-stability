@@ -20,7 +20,7 @@ run_random() {
         --workers "$WORKERS" \
         --pc-count "$PC_COUNT" \
         --write-tsv \
-        --data-root "$ROOT/${scenario}/random_${population}_${fraction}"
+        --data-root "$ROOT"
 }
 
 run_nonrandom() {
@@ -37,7 +37,7 @@ run_nonrandom() {
         --workers "$WORKERS" \
         --pc-count "$PC_COUNT" \
         --write-tsv \
-        --data-root "$ROOT/${scenario}/nonrandom_${population}_${fraction}"
+        --data-root "$ROOT"
 }
 
 run_remove_population() {
@@ -52,7 +52,7 @@ run_remove_population() {
         --workers "$WORKERS" \
         --pc-count "$PC_COUNT" \
         --write-tsv \
-        --data-root "$ROOT/${scenario}/remove_population_${population}"
+        --data-root "$ROOT"
 }
 
 FRACTIONS=(0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9)

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from datetime import datetime
 import json
-import shutil
 from pathlib import Path
 
 from pipeline import preprocess, pca, report, simulate
@@ -18,19 +18,14 @@ DEFAULT_STDPOPSIM_CONFIG = PROJECT_ROOT / "conf" / "parameters" / "stdpopsim.yml
 DEFAULT_PCA_CONFIG = PROJECT_ROOT / "conf" / "parameters" / "pca.yml"
 
 
-def _copy_dataset(source: Path, destination: Path) -> None:
-    destination.mkdir(parents=True, exist_ok=True)
-    for filename in ("combined.geno", "combined.snp", "combined.ind", "combined.pops"):
-        shutil.copyfile(source / filename, destination / filename)
-
-
 def _write_aggregate_metrics(
     scenario: str,
     perturbation: str,
     replicate_metrics: list[tuple[str, Path]],
     metrics_root: Path,
+    timestamp: str,
 ) -> Path:
-    aggregate_path = metrics_root / scenario / perturbation / "aggregate_metrics.json"
+    aggregate_path = metrics_root / scenario / perturbation / timestamp / "aggregate_metrics.json"
     aggregate_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "scenario": scenario,
@@ -49,55 +44,79 @@ def _write_aggregate_metrics(
     return aggregate_path
 
 
-def _run_resample(args: argparse.Namespace, resample, resample_index: int) -> tuple[list[Path], tuple[str, Path], tuple[str, Path]]:
+def _run_resample(
+    args: argparse.Namespace,
+    resample_dir: Path,
+    resample_index: int,
+    *,
+    pca_only: bool = False,
+) -> tuple[list[Path], tuple[str, Path], tuple[str, Path]]:
     """Run the independent unperturbed/perturbed workflow for one resample."""
 
     data_root = Path(args.data_root)
-    resampled_root = data_root / "03_resampled"
-    replicate_name = resample.dataset_dir.name
+    replicate_name = resample_dir.name
     outputs: list[Path] = []
-    unperturbed_input = data_root / "04_perturbed" / args.scenario / "unperturbed" / replicate_name
-    if not args.dry_run:
-        _copy_dataset(resample.dataset_dir, unperturbed_input)
-
     unperturbed_pca = pca.run_pca_stage(
         args.scenario,
         pca_config_path=args.pca_config,
-        input_root=data_root / "04_perturbed",
+        input_root=data_root / "03_resampled",
         output_root=data_root / "05_pca",
-        perturbation=f"unperturbed/{replicate_name}",
+        perturbation="unperturbed",
+        input_dir=resample_dir,
+        timestamp=args.timestamp,
+        resample_name=replicate_name,
         dry_run=args.dry_run,
     )
     outputs.append(unperturbed_pca)
 
-    perturbed = perturb_stage.perturb_dataset(
-        args.scenario,
-        resampled_root=resampled_root,
-        output_root=data_root / "04_perturbed",
-        baseline_pca_root=data_root / "05_pca",
-        perturbation=args.perturbation,
-        keep_fractions=parse_keep_fractions(args.keep_fractions),
-        population=args.population,
-        removal_fraction=args.removal_fraction,
-        seed=args.seed + resample_index,
-        resample_name=replicate_name,
-        dry_run=args.dry_run,
-    )
-    outputs.append(perturbed.dataset_dir)
+    if pca_only or args.perturbation == "unperturbed":
+        if args.perturbation == "unperturbed":
+            perturbed_dir = resample_dir
+        else:
+            perturbed_dir = (
+                data_root
+                / "04_perturbed"
+                / args.scenario
+                / args.perturbation
+                / args.timestamp
+                / replicate_name
+            )
+        if pca_only and not perturbed_dir.is_dir():
+            raise ValueError(f"Missing saved perturbed resample for PCA rerun: {perturbed_dir}")
+    else:
+        perturbed = perturb_stage.perturb_dataset(
+            args.scenario,
+            resampled_root=data_root / "03_resampled",
+            output_root=data_root / "04_perturbed",
+            baseline_pca_root=data_root / "05_pca",
+            perturbation=args.perturbation,
+            keep_fractions=parse_keep_fractions(args.keep_fractions),
+            population=args.population,
+            removal_fraction=args.removal_fraction,
+            seed=args.seed + resample_index,
+            resample_name=replicate_name,
+            timestamp=args.timestamp,
+            dry_run=args.dry_run,
+        )
+        perturbed_dir = perturbed.dataset_dir
+        outputs.append(perturbed_dir)
 
     perturbed_pca = pca.run_pca_stage(
         args.scenario,
         pca_config_path=args.pca_config,
         input_root=data_root / "04_perturbed",
         output_root=data_root / "05_pca",
-        perturbation=f"{args.perturbation}/{replicate_name}",
+        perturbation=args.perturbation,
+        input_dir=perturbed_dir,
+        timestamp=args.timestamp,
+        resample_name=replicate_name,
         dry_run=args.dry_run,
     )
     outputs.append(perturbed_pca)
 
     metric_root = data_root / "06_metrics"
     perturbed_metric = metrics_stage.summarise_single_result(
-        f"{args.scenario}/{args.perturbation}/{replicate_name}",
+        f"{args.scenario}/{args.perturbation}/{args.timestamp}/{replicate_name}",
         pca_root=data_root / "05_pca",
         output_root=metric_root,
         comparison_dir=unperturbed_pca,
@@ -107,7 +126,7 @@ def _run_resample(args: argparse.Namespace, resample, resample_index: int) -> tu
         variance_threshold=args.variance_threshold,
     )
     unperturbed_metric = metrics_stage.summarise_single_result(
-        f"{args.scenario}/unperturbed/{replicate_name}",
+        f"{args.scenario}/unperturbed/{args.timestamp}/{replicate_name}",
         pca_root=data_root / "05_pca",
         output_root=metric_root,
         comparison_dir=unperturbed_pca,
@@ -133,43 +152,97 @@ def parse_keep_fractions(value: str | None):
 
 
 def run_pipeline(args: argparse.Namespace) -> list[Path]:
+    if not args.timestamp:
+        args.timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    if Path(args.timestamp).name != args.timestamp or args.timestamp in {".", ".."}:
+        raise ValueError("--timestamp must be a single directory name.")
     outputs: list[Path] = []
-    outputs.append(simulate.run_scenario(args.scenario, config_path=args.stdpopsim_config, output_root=Path(args.data_root) / "01_simulated", seed=args.seed, cache_dir=args.cache_dir, dry_run=args.dry_run))
-    outputs.append(preprocess.preprocess_scenario(args.scenario, config_path=args.stdpopsim_config, data_root=args.data_root, holdout_count=args.holdout_count, holdout_seed=args.holdout_seed))
-    resampled_root = Path(args.data_root) / "03_resampled"
-    resampled_results = resample_stage.write_resampled_datasets(
-        args.scenario,
-        count=args.resample_count,
-        preprocessed_root=Path(args.data_root) / "02_preprocessed",
-        output_root=resampled_root,
-        seed=args.seed,
-        dry_run=args.dry_run,
-    )
-    outputs.extend(result.dataset_dir for result in resampled_results)
+    data_root = Path(args.data_root)
+    if args.pca_only:
+        resample_root = data_root / "03_resampled" / args.scenario / args.timestamp
+        resample_dirs = sorted(
+            path for path in resample_root.glob("resample_*") if path.is_dir()
+        )
+        if not resample_dirs:
+            raise ValueError(f"No saved resamples found for timestamp '{args.timestamp}': {resample_root}")
+    else:
+        outputs.append(
+            simulate.run_scenario(
+                args.scenario,
+                config_path=args.stdpopsim_config,
+                output_root=data_root / "01_simulated",
+                seed=args.seed,
+                cache_dir=args.cache_dir,
+                dry_run=args.dry_run,
+                timestamp=args.timestamp,
+            )
+        )
+        outputs.append(
+            preprocess.preprocess_scenario(
+                args.scenario,
+                config_path=args.stdpopsim_config,
+                data_root=data_root,
+                holdout_count=args.holdout_count,
+                holdout_seed=args.holdout_seed,
+                timestamp=args.timestamp,
+            )
+        )
+        resampled_results = resample_stage.write_resampled_datasets(
+            args.scenario,
+            count=args.resample_count,
+            preprocessed_root=data_root / "02_preprocessed",
+            output_root=data_root / "03_resampled",
+            seed=args.seed,
+            dry_run=args.dry_run,
+            timestamp=args.timestamp,
+        )
+        resample_dirs = [result.dataset_dir for result in resampled_results]
+        outputs.extend(resample_dirs)
 
-    jobs = [(args, resample, index) for index, resample in enumerate(resampled_results)]
+    jobs = [(args, resample_dir, index) for index, resample_dir in enumerate(resample_dirs)]
     if args.workers == 1:
-        results = [_run_resample(*job) for job in jobs]
+        results = [
+            _run_resample(*job, pca_only=args.pca_only)
+            for job in jobs
+        ]
     else:
         with ProcessPoolExecutor(max_workers=args.workers) as executor:
-            futures = [executor.submit(_run_resample, *job) for job in jobs]
-            results = [future.result() for future in futures]
+            futures = {
+                executor.submit(_run_resample, *job, pca_only=args.pca_only): job
+                for job in jobs
+            }
+            results = []
+            for future in as_completed(futures):
+                results.append(future.result())
 
     unperturbed_metrics = [result[1] for result in results]
     perturbed_metrics = [result[2] for result in results]
     for result in results:
         outputs.extend(result[0])
 
-    _write_aggregate_metrics(args.scenario, "unperturbed", unperturbed_metrics, Path(args.data_root) / "06_metrics")
-    _write_aggregate_metrics(args.scenario, args.perturbation, perturbed_metrics, Path(args.data_root) / "06_metrics")
+    _write_aggregate_metrics(
+        args.scenario,
+        "unperturbed",
+        unperturbed_metrics,
+        data_root / "06_metrics",
+        args.timestamp,
+    )
+    _write_aggregate_metrics(
+        args.scenario,
+        args.perturbation,
+        perturbed_metrics,
+        data_root / "06_metrics",
+        args.timestamp,
+    )
     outputs.append(
         report.build_report(
             baseline_scenario=args.scenario,
             scenarios=[args.scenario],
-            metrics_root=Path(args.data_root) / "06_metrics",
-            output_root=Path(args.data_root) / "07_report",
+            metrics_root=data_root / "06_metrics",
+            output_root=data_root / "07_report",
             perturbation=args.perturbation,
             n_boot=args.n_boot,
+            timestamp=args.timestamp,
         )
     )
     return outputs
@@ -207,6 +280,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--write-tsv", action="store_true")
     parser.add_argument("--n-boot", type=int, default=5000)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--timestamp", help="Run identifier; defaults to a newly generated timestamp")
+    parser.add_argument(
+        "--pca-only",
+        action="store_true",
+        help="Rerun PCA and downstream metrics/reporting from saved resampled and perturbed inputs; requires --timestamp.",
+    )
     return parser
 
 
@@ -214,6 +293,8 @@ def main() -> None:
     args = build_parser().parse_args()
     if args.workers < 1:
         raise SystemExit("--workers must be at least 1.")
+    if args.pca_only and not args.timestamp:
+        raise SystemExit("--pca-only requires --timestamp.")
     outputs = run_pipeline(args)
     for output in outputs:
         print(output)

@@ -50,8 +50,13 @@ def load_resampled_inputs(
     scenario: str,
     resampled_root: str | Path = DEFAULT_RESAMPLED_ROOT,
     resample_name: str | None = None,
+    timestamp: str | None = None,
 ) -> tuple[Path, Path, Path, Path]:
-    root = Path(resampled_root) / scenario / resample_name if resample_name else Path(resampled_root) / scenario
+    root = Path(resampled_root) / scenario
+    if timestamp:
+        root /= timestamp
+    if resample_name:
+        root /= resample_name
     geno = root / "combined.geno"
     snp = root / "combined.snp"
     ind = root / "combined.ind"
@@ -82,8 +87,11 @@ def load_baseline_pca_frame(
     scenario: str,
     baseline_pca_root: str | Path = DEFAULT_BASELINE_PCA_ROOT,
     resample_name: str | None = None,
+    timestamp: str | None = None,
 ):
     evec_path = Path(baseline_pca_root) / scenario / "unperturbed"
+    if timestamp:
+        evec_path /= timestamp
     if resample_name:
         evec_path /= resample_name
     evec_path /= "combined.evec"
@@ -116,11 +124,12 @@ def select_population_records(
     perturbation: str,
     keep_fractions=None,
     population: str | None = None,
+    removal_fraction: float | None = None,
     seed: int = 1,
     baseline_pca_root: str | Path = DEFAULT_BASELINE_PCA_ROOT,
     scenario: str | None = None,
     resample_name: str | None = None,
-    removal_fraction: float | None = None,
+    timestamp: str | None = None,
 ) -> tuple[list[int], list[IndividualRecord], list[IndividualRecord]]:
     grouped: dict[str, list[int]] = {}
     for index, record in enumerate(records):
@@ -168,6 +177,7 @@ def select_population_records(
             scenario,
             baseline_pca_root=baseline_pca_root,
             resample_name=resample_name,
+            timestamp=timestamp,
         )
         pc_columns = [column for column in baseline_frame.columns if column.startswith("PC")][:2]
         if len(pc_columns) < 2:
@@ -233,14 +243,17 @@ def perturb_dataset(
     perturbation: str = "unperturbed",
     keep_fractions=None,
     population: str | None = None,
+    removal_fraction: float | None = None,
     seed: int = 1,
     dry_run: bool = False,
     resample_name: str | None = None,
+    timestamp: str | None = None,
 ) -> PerturbedDataset:
     geno_in, snp_in, ind_in, poplist_in = load_resampled_inputs(
         scenario,
         resampled_root,
         resample_name=resample_name,
+        timestamp=timestamp,
     )
     source_records = read_individual_records(ind_in)
 
@@ -259,9 +272,12 @@ def perturb_dataset(
             scenario=scenario,
             resample_name=resample_name,
             removal_fraction=removal_fraction,
+            timestamp=timestamp,
         )
 
     output_dir = Path(output_root) / scenario / perturbation
+    if timestamp:
+        output_dir /= timestamp
     if resample_name:
         output_dir /= resample_name
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -297,6 +313,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--baseline-pca-root", default=str(DEFAULT_BASELINE_PCA_ROOT))
     parser.add_argument("--perturbation", default="unperturbed")
     parser.add_argument("--resample-name", help="Optional resample_XXXX directory to perturb.")
+    parser.add_argument("--timestamp", help="Run timestamp for resampled inputs and outputs")
     parser.add_argument("--removal-fraction", type=float, help="Fraction to remove from the target population (0.1-0.9).")
     parser.add_argument("--population", help="Population to remove for the extreme perturbation mode.")
     parser.add_argument(
@@ -332,6 +349,7 @@ def main() -> None:
             resample_name=args.resample_name,
             removal_fraction=args.removal_fraction,
             dry_run=args.dry_run,
+            timestamp=args.timestamp,
         ).dataset_dir
     )
 

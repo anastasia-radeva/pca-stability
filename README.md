@@ -27,15 +27,23 @@ src/        Pipeline stages and main runner
 data/       Generated datasets, PCA results, metrics, and reports
 ```
 
-The main runner stores each stage below the selected data root:
+Each run gets one timestamp, shared across stages. Outputs are grouped by
+scenario and that timestamp:
 
 ```text
-03_resampled/
-04_perturbed/
-05_pca/
-06_metrics/
-07_report/
+01_simulated/<scenario>/<timestamp>/
+02_preprocessed/<scenario>/<timestamp>/
+03_resampled/<scenario>/<timestamp>/resample_XXXX/
+04_perturbed/<scenario>/<perturbation>/<timestamp>/resample_XXXX/
+05_pca/<scenario>/<unperturbed|perturbation>/<timestamp>/resample_XXXX/
+06_metrics/<scenario>/<unperturbed|perturbation>/<timestamp>/resample_XXXX/
+07_report/<scenario>/<perturbation>/<timestamp>/
 ```
+
+The runner generates a timestamp automatically and prints the output paths at
+the end. You can pass `--timestamp <timestamp>` to use a specific run identifier.
+All stages then read from and write to that timestamp, so outputs from different
+runs are not mixed.
 
 ## Run one pathway
 
@@ -49,8 +57,27 @@ uv run python src/run.py \
   --removal-fraction 0.3 \
   --resample-count 100 \
   --workers 8 \
-  --data-root data/study_runs/OutOfAfrica_random_YRI_0.3
+  --data-root data
 ```
+
+## Reuse a previous run
+
+To rerun PCA and regenerate metrics and the report from an existing run, provide
+its timestamp and `--pca-only`. This reads the saved resamples and perturbations;
+it does not simulate, preprocess, resample, or rebuild the perturbed datasets.
+
+```bash
+uv run python src/run.py \
+  --scenario OutOfAfrica_3G09_chr22 \
+  --perturbation random \
+  --timestamp <timestamp> \
+  --pca-only \
+  --data-root data
+```
+
+Replace `<timestamp>` with the directory name shared by the run's stage
+directories, for example `20260926_132500_123456`. `--pca-only` requires this
+option and errors if the matching resamples or perturbed inputs are missing.
 
 Available perturbations:
 
@@ -64,7 +91,8 @@ For `random` and `non_random`, use `--removal-fraction` from `0.1` to `0.9`.
 Use `remove_population` for complete removal.
 
 For each bootstrap resample, the runner creates unperturbed and perturbed
-datasets, runs PCA on both, computes metrics, and performs the paired report.
+datasets. The unperturbed dataset remains in `03_resampled` and is read there
+as the baseline. PCA, metrics, and reports are read and written only within the selected timestamp.
 `--workers` controls parallel processing of resamples.
 
 ## Run all study pathways
@@ -83,8 +111,8 @@ before running it.
 ## Main results
 
 ```text
-06_metrics/.../aggregate_metrics.json
-07_report/.../metric_summary.tsv
-07_report/.../population_projection_summary.tsv
-07_report/.../baseline_comparison.tsv
+06_metrics/<scenario>/<perturbation>/<timestamp>/aggregate_metrics.json
+07_report/<scenario>/<perturbation>/<timestamp>/metric_summary.tsv
+07_report/<scenario>/<perturbation>/<timestamp>/population_projection_summary.tsv
+07_report/<scenario>/<perturbation>/<timestamp>/baseline_comparison.tsv
 ```
