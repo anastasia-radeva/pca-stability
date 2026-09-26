@@ -4,10 +4,15 @@ import argparse
 import random
 from dataclasses import dataclass
 from pathlib import Path
+import sys
+import time
 
 import numpy as np
 import tskit
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pipeline.common import LOGGER, add_logging_arguments, configure_stage_logging
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -291,6 +296,7 @@ def preprocess_scenario(
 ) -> Path:
     """Convert simulations into reference and holdout EIGENSTRAT datasets."""
 
+    started = time.perf_counter()
     scenario = get_scenario(dictionary_name, config_path)
     simulation_directories = find_simulation_directories(dictionary_name, data_root, timestamp)
     output_dir = Path(data_root) / "02_preprocessed" / dictionary_name
@@ -323,11 +329,22 @@ def preprocess_scenario(
     total_written = 0
     total_multiallelic = 0
     per_simulation_stats: list[str] = []
+    LOGGER.info(
+        "Converting %d simulation(s) into EIGENSTRAT; output: %s",
+        len(simulation_directories),
+        output_dir,
+    )
     with (
         geno_path.open("w") as combined_geno,
         snp_path.open("w") as combined_snp,
     ):
-        for simulation_dir in simulation_directories:
+        for index, simulation_dir in enumerate(simulation_directories, start=1):
+            LOGGER.info(
+                "Simulation %d/%d: %s",
+                index,
+                len(simulation_directories),
+                simulation_dir.name,
+            )
             run_label = simulation_dir.name
             vcf_path = export_tree_sequence_to_vcf(
                 simulation_dir / "simulation.ts",
@@ -352,6 +369,12 @@ def preprocess_scenario(
             total_multiallelic += stats.multiallelic_sites
             per_simulation_stats.append(
                 f"{run_label}: written_sites={stats.written_sites}, multiallelic_sites={stats.multiallelic_sites}, skipped_sites={stats.skipped_sites}"
+            )
+            LOGGER.info(
+                "Simulation %d/%d converted (%d sites retained)",
+                index,
+                len(simulation_directories),
+                stats.written_sites,
             )
 
             # Keep the original VCF so the multiallelic simulation output remains visible.
@@ -382,6 +405,12 @@ def preprocess_scenario(
         )
         + "\n"
     )
+    LOGGER.info(
+        "Preprocessing complete in %.1fs; %d sites retained, %d multiallelic sites excluded",
+        time.perf_counter() - started,
+        total_written,
+        total_multiallelic,
+    )
     return output_dir
 
 
@@ -410,6 +439,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         help="Seed for the preprocessing holdout split; defaults to the scenario seed",
     )
+    add_logging_arguments(parser)
     return parser
 
 
@@ -417,6 +447,13 @@ def main() -> None:
     """CLI entrypoint."""
 
     args = build_parser().parse_args()
+    configure_stage_logging(
+        "02_preprocess",
+        args.scenario,
+        Path(args.data_root) / "02_preprocessed",
+        log_file=args.log_file,
+        no_color=args.no_color,
+    )
     output_dir = preprocess_scenario(
         args.scenario,
         config_path=args.config,

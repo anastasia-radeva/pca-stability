@@ -2,10 +2,18 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
+import time
 from itertools import cycle
 from pathlib import Path
 
 import pandas as pd
+
+try:
+    from .common import LOGGER, add_logging_arguments, configure_stage_logging
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from pipeline.common import LOGGER, add_logging_arguments, configure_stage_logging
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -156,7 +164,10 @@ def plot_pca_tree(
     output_scenario_root = Path(output_root) / scenario
     evec_files = discover_evec_files(scenario_root)
     outputs: list[Path] = []
-    for evec_path in evec_files:
+    started = time.perf_counter()
+    LOGGER.info("Plotting %d PCA result(s)", len(evec_files))
+    for index, evec_path in enumerate(evec_files, start=1):
+        LOGGER.info("Plot %d/%d: %s", index, len(evec_files), evec_path.parent)
         outputs.append(
             plot_single_pca(
                 evec_path,
@@ -164,6 +175,7 @@ def plot_pca_tree(
                 output_root=output_scenario_root,
             )
         )
+    LOGGER.info("Plotting complete in %.1fs", time.perf_counter() - started)
     return outputs
 
 
@@ -182,6 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(DEFAULT_OUTPUT_ROOT),
         help="Directory where the PCA plot should be written",
     )
+    add_logging_arguments(parser)
 
     return parser
 
@@ -190,6 +203,13 @@ def main() -> None:
     """CLI entrypoint."""
 
     args = build_parser().parse_args()
+    configure_stage_logging(
+        "05_visualise_pca",
+        args.scenario,
+        args.output_root,
+        log_file=args.log_file,
+        no_color=args.no_color,
+    )
     output_paths = plot_pca_tree(
         args.scenario,
         pca_root=args.pca_root,

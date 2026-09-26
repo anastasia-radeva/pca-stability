@@ -1,8 +1,77 @@
 from __future__ import annotations
 
+import argparse
+from datetime import datetime
 from dataclasses import dataclass, replace
+import logging
+import os
 from pathlib import Path
+import sys
 from typing import Sequence
+
+
+LOGGER = logging.getLogger("pca_stability")
+
+
+class ColorFormatter(logging.Formatter):
+    COLORS = {
+        logging.DEBUG: "\033[90m",
+        logging.INFO: "\033[36m",
+        logging.WARNING: "\033[33m",
+        logging.ERROR: "\033[31m",
+        logging.CRITICAL: "\033[1;31m",
+    }
+
+    def __init__(self, *, use_color: bool) -> None:
+        super().__init__("%(asctime)s | %(levelname)s | %(message)s", datefmt="%H:%M:%S")
+        self.use_color = use_color
+
+    def format(self, record: logging.LogRecord) -> str:
+        message = super().format(record)
+        color = self.COLORS.get(record.levelno, "")
+        return f"{color}{message}\033[0m" if self.use_color and color else message
+
+
+def add_logging_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--log-file", help="Optional path for the stage log file")
+    parser.add_argument("--no-color", action="store_true", help="Disable terminal log colors")
+
+
+def configure_stage_logging(
+    stage: str,
+    scenario: str,
+    output_root: str | Path,
+    *,
+    log_file: str | Path | None = None,
+    no_color: bool = False,
+) -> Path:
+    """Set up colored console logging and an uncolored file log for a stage CLI."""
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    log_path = Path(log_file) if log_file else Path(output_root) / "logs" / f"{stage}_{scenario}_{timestamp}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    console_handler = logging.StreamHandler(sys.stderr)
+    console_handler.setFormatter(
+        ColorFormatter(
+            use_color=sys.stderr.isatty() and not no_color and "NO_COLOR" not in os.environ
+        )
+    )
+    file_handler = logging.FileHandler(log_path)
+    file_handler.setFormatter(
+        logging.Formatter(
+            "%(asctime)s | %(levelname)s | %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+    )
+    logging.basicConfig(
+        level=logging.INFO,
+        handlers=[console_handler, file_handler],
+        force=True,
+    )
+    LOGGER.info("%s started for %s", stage, scenario)
+    LOGGER.info("Log file: %s", log_path)
+    return log_path
 
 
 @dataclass(frozen=True)

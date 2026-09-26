@@ -4,19 +4,36 @@ import argparse
 import json
 import random
 import shutil
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 try:
-    from .common import IndividualRecord, read_individual_records, write_individual_records, write_population_file
+    from .common import (
+        LOGGER,
+        IndividualRecord,
+        add_logging_arguments,
+        configure_stage_logging,
+        read_individual_records,
+        write_individual_records,
+        write_population_file,
+    )
     from . import pca as pca_stage
 except ImportError:
     import sys
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from pipeline.common import IndividualRecord, read_individual_records, write_individual_records, write_population_file
+    from pipeline.common import (
+        LOGGER,
+        IndividualRecord,
+        add_logging_arguments,
+        configure_stage_logging,
+        read_individual_records,
+        write_individual_records,
+        write_population_file,
+    )
     from pipeline import pca as pca_stage
 
 
@@ -249,6 +266,7 @@ def perturb_dataset(
     resample_name: str | None = None,
     timestamp: str | None = None,
 ) -> PerturbedDataset:
+    started = time.perf_counter()
     geno_in, snp_in, ind_in, poplist_in = load_resampled_inputs(
         scenario,
         resampled_root,
@@ -293,6 +311,15 @@ def perturb_dataset(
                 "\n".join(f"{record.sample_id} {record.sex} {record.population}" for record in removed_records) + "\n"
             )
 
+    LOGGER.info(
+        "%s perturbation complete for %s%s: retained=%d removed=%d (%.1fs)",
+        perturbation,
+        scenario,
+        f"/{resample_name}" if resample_name else "",
+        len(retained_records),
+        len(removed_records),
+        time.perf_counter() - started,
+    )
     return PerturbedDataset(
         dataset_dir=output_dir,
         ind=output_dir / "combined.ind",
@@ -322,6 +349,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--dry-run", action="store_true")
+    add_logging_arguments(parser)
     return parser
 
 
@@ -336,6 +364,13 @@ def parse_keep_fractions(value: str | None):
 
 def main() -> None:
     args = build_parser().parse_args()
+    configure_stage_logging(
+        "04_perturb",
+        args.scenario,
+        args.output_root,
+        log_file=args.log_file,
+        no_color=args.no_color,
+    )
     print(
         perturb_dataset(
             args.scenario,

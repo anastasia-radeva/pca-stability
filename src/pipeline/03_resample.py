@@ -2,12 +2,20 @@ from __future__ import annotations
 
 import argparse
 import random
+import time
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from pipeline.common import IndividualRecord, read_individual_records, write_individual_records, write_population_file
+from pipeline.common import (
+    LOGGER,
+    IndividualRecord,
+    add_logging_arguments,
+    configure_stage_logging,
+    read_individual_records,
+    write_individual_records,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -208,6 +216,8 @@ def write_resampled_datasets(
     scenario_root = Path(output_root) / scenario
     if timestamp is not None:
         scenario_root /= timestamp
+    started = time.perf_counter()
+    LOGGER.info("Creating %d bootstrap resamples from %s", count, Path(preprocessed_root) / scenario)
     for index in range(1, count + 1):
         output_dir = scenario_root / f"resample_{index:04d}"
         results.append(
@@ -220,6 +230,8 @@ def write_resampled_datasets(
                 timestamp=timestamp,
             )
         )
+        LOGGER.info("Resample %d/%d written: %s", index, count, output_dir)
+    LOGGER.info("Resampling complete in %.1fs", time.perf_counter() - started)
     return results
 
 
@@ -232,11 +244,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--count", type=int, default=1, help="Number of resampled datasets to create")
     parser.add_argument("--timestamp", help="Run identifier used for input and output directories")
     parser.add_argument("--dry-run", action="store_true")
+    add_logging_arguments(parser)
     return parser
 
 
 def main() -> None:
     args = build_parser().parse_args()
+    configure_stage_logging(
+        "03_resample",
+        args.scenario,
+        args.output_root,
+        log_file=args.log_file,
+        no_color=args.no_color,
+    )
     results = write_resampled_datasets(
         args.scenario,
         count=args.count,

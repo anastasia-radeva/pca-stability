@@ -4,6 +4,8 @@ import argparse
 import json
 import re
 import random
+import sys
+import time
 from itertools import combinations
 from pathlib import Path
 
@@ -11,6 +13,12 @@ import numpy as np
 import pandas as pd
 from scipy.linalg import subspace_angles
 from sklearn.covariance import LedoitWolf
+
+try:
+    from .common import LOGGER, add_logging_arguments, configure_stage_logging
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from pipeline.common import LOGGER, add_logging_arguments, configure_stage_logging
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -515,6 +523,7 @@ def summarise_single_result(
     fraction of total variance.
     """
 
+    started = time.perf_counter()
     pca_dir = Path(pca_root) / dictionary_name
     evec_path = pca_dir / "combined.evec"
     log_path = pca_dir / "smartpca.log"
@@ -524,12 +533,14 @@ def summarise_single_result(
     output_dir = Path(output_root) / dictionary_name
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    LOGGER.info("Reading PCA outputs for metrics: %s", pca_dir)
     eigenvalues, frame = parse_evec(evec_path)
     tw_table = parse_tracy_widom(log_path, alpha=tw_alpha)
     popdifference_table = parse_popdifference(log_path)
     explained_variance_table = compute_explained_variance(eigenvalues, max_pcs=pc_count)
     population_centroids = compute_population_centroids(frame, pc_count=pc_count)
     centroid_distance_table = compute_centroid_distances(population_centroids, pc_count=pc_count)
+    LOGGER.info("Computing projected-sample distances")
     projected_distance_table = compute_projected_sample_distances(frame, pc_count=pc_count)
     projected_population_summary = pd.DataFrame()
     if not projected_distance_table.empty:
@@ -659,6 +670,7 @@ def summarise_single_result(
             principal_angle_table.to_csv(output_dir / "principal_angles.tsv", sep="\t", index=False)
 
     (output_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
+    LOGGER.info("Metrics complete in %.1fs: %s", time.perf_counter() - started, output_dir)
     return output_dir
 
 
@@ -694,6 +706,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.8,
         help="Fraction of variance to explain when computing the PCs-to-explain scalar (default: 0.8)",
     )
+    add_logging_arguments(parser)
     return parser
 
 
@@ -701,6 +714,13 @@ def main() -> None:
     """CLI entrypoint."""
 
     args = build_parser().parse_args()
+    configure_stage_logging(
+        "06_metrics",
+        args.scenario,
+        args.output_root,
+        log_file=args.log_file,
+        no_color=args.no_color,
+    )
     comparison_dir = args.comparison_dir
     if args.comparison_dictionary:
         comparison_dir = str(Path(args.pca_root) / args.comparison_dictionary)

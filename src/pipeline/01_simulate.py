@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import argparse
 import subprocess
+import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
 import yaml
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pipeline.common import LOGGER, add_logging_arguments, configure_stage_logging
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -117,6 +121,7 @@ def run_scenario(
 ) -> Path:
     """Run one scenario through the stdpopsim command line."""
 
+    started = time.perf_counter()
     scenario = get_scenario(dictionary_name, config_path)
     output_dir = build_output_dir(dictionary_name, output_root, timestamp)
     Path(cache_dir).mkdir(parents=True, exist_ok=True)
@@ -136,11 +141,13 @@ def run_scenario(
     scenario_record["seed"] = resolved_seed
 
     if not dry_run:
+        LOGGER.info("Running stdpopsim; output: %s", output_dir)
         with (output_dir / "stdout.log").open("w") as stdout_handle, (
             output_dir / "stderr.log"
         ).open("w") as stderr_handle:
             subprocess.run(command, check=True, stdout=stdout_handle, stderr=stderr_handle)
 
+    LOGGER.info("Simulation stage complete in %.1fs: %s", time.perf_counter() - started, output_dir)
     return output_dir
 
 
@@ -159,6 +166,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, help="Optional random seed")
     parser.add_argument("--timestamp", help="Run identifier for this output directory")
     parser.add_argument("--dry-run", action="store_true", help="Write files but do not execute stdpopsim")
+    add_logging_arguments(parser)
     return parser
 
 
@@ -166,6 +174,13 @@ def main() -> None:
     """CLI entrypoint."""
 
     args = build_parser().parse_args()
+    configure_stage_logging(
+        "01_simulate",
+        args.scenario,
+        args.output_root,
+        log_file=args.log_file,
+        no_color=args.no_color,
+    )
     output_dir = run_scenario(
         args.scenario,
         config_path=args.config,

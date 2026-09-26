@@ -3,12 +3,18 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
 import numpy as np
 import pandas as pd
+
+try:
+    from .common import LOGGER, add_logging_arguments, configure_stage_logging
+except ImportError:
+    from common import LOGGER, add_logging_arguments, configure_stage_logging
 from scipy.stats import ks_2samp, wilcoxon
 
 
@@ -724,6 +730,8 @@ def build_report(
     n_boot: int = 5000,
     timestamp: str | None = None,
 ) -> Path:
+    started = time.perf_counter()
+    LOGGER.info("Building report for %s (%s)", baseline_scenario, perturbation)
     if scenarios is None:
         scenarios = discover_scenarios(metrics_root, timestamp=timestamp)
     if baseline_scenario not in scenarios:
@@ -735,6 +743,7 @@ def build_report(
         perturbation="unperturbed",
         timestamp=timestamp,
     )
+    LOGGER.info("Loaded baseline metrics; loading comparison metrics")
     loaded = [baseline]
     loaded.extend(
         load_scenario_metrics(
@@ -753,7 +762,9 @@ def build_report(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     distribution_table = build_distribution_table(loaded)
+    LOGGER.info("Comparing replicate metrics against baseline")
     comparison_table = compare_to_baseline(baseline, loaded, n_boot=n_boot)
+    LOGGER.info("Summarizing population projections and metric results")
     projection_table = build_population_projection_table(
         baseline,
         loaded,
@@ -779,6 +790,7 @@ def build_report(
     write_table(comparison_table, output_dir / "baseline_comparison.tsv")
     write_table(projection_table, output_dir / "population_projection_summary.tsv")
     write_table(metric_summary_table, output_dir / "metric_summary.tsv")
+    LOGGER.info("Report complete in %.1fs: %s", time.perf_counter() - started, output_dir)
     return output_dir
 
 
@@ -798,11 +810,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--perturbation", default="unperturbed", help="Perturbation directory to read.")
     parser.add_argument("--n-boot", type=int, default=5000, help="Bootstrap replicates used for comparisons.")
     parser.add_argument("--timestamp", help="Run timestamp used for metrics and report output")
+    add_logging_arguments(parser)
     return parser
 
 
 def main() -> None:
     args = build_parser().parse_args()
+    configure_stage_logging(
+        "07_report",
+        args.baseline_scenario,
+        args.output_root,
+        log_file=args.log_file,
+        no_color=args.no_color,
+    )
     output_dir = build_report(
         baseline_scenario=args.baseline_scenario,
         scenarios=args.scenarios,

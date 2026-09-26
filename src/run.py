@@ -10,6 +10,7 @@ from pipeline import preprocess, pca, report, simulate
 from pipeline import resample as resample_stage
 from pipeline import metrics as metrics_stage
 from pipeline import perturb as perturb_stage
+from pipeline.common import LOGGER, add_logging_arguments, configure_stage_logging
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -158,6 +159,12 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
         raise ValueError("--timestamp must be a single directory name.")
     outputs: list[Path] = []
     data_root = Path(args.data_root)
+    LOGGER.info(
+        "Run started | scenario=%s | perturbation=%s | timestamp=%s",
+        args.scenario,
+        args.perturbation,
+        args.timestamp,
+    )
     if args.pca_only:
         resample_root = data_root / "03_resampled" / args.scenario / args.timestamp
         resample_dirs = sorted(
@@ -165,7 +172,9 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
         )
         if not resample_dirs:
             raise ValueError(f"No saved resamples found for timestamp '{args.timestamp}': {resample_root}")
+        LOGGER.info("Using %d saved resamples", len(resample_dirs))
     else:
+        LOGGER.info("[1/7] Simulating scenario")
         outputs.append(
             simulate.run_scenario(
                 args.scenario,
@@ -177,6 +186,8 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
                 timestamp=args.timestamp,
             )
         )
+        LOGGER.info("[1/7] Simulation complete")
+        LOGGER.info("[2/7] Preprocessing simulation data")
         outputs.append(
             preprocess.preprocess_scenario(
                 args.scenario,
@@ -187,6 +198,8 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
                 timestamp=args.timestamp,
             )
         )
+        LOGGER.info("[2/7] Preprocessing complete")
+        LOGGER.info("[3/7] Creating %d bootstrap resamples", args.resample_count)
         resampled_results = resample_stage.write_resampled_datasets(
             args.scenario,
             count=args.resample_count,
@@ -198,13 +211,16 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
         )
         resample_dirs = [result.dataset_dir for result in resampled_results]
         outputs.extend(resample_dirs)
+        LOGGER.info("[3/7] Created %d bootstrap resamples", len(resample_dirs))
 
     jobs = [(args, resample_dir, index) for index, resample_dir in enumerate(resample_dirs)]
+    LOGGER.info("[4-6/7] Processing %d resamples with %d worker(s)", len(jobs), args.workers)
     if args.workers == 1:
-        results = [
-            _run_resample(*job, pca_only=args.pca_only)
-            for job in jobs
-        ]
+        results = []
+        for index, job in enumerate(jobs, start=1):
+            LOGGER.info("Resample %d/%d started: %s", index, len(jobs), job[1].name)
+            results.append(_run_resample(*job, pca_only=args.pca_only))
+            LOGGER.info("Resample %d/%d complete: %s", index, len(jobs), job[1].name)
     else:
         with ProcessPoolExecutor(max_workers=args.workers) as executor:
             futures = {
@@ -214,12 +230,15 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
             results = []
             for future in as_completed(futures):
                 results.append(future.result())
+                LOGGER.info("Resample %d/%d complete", len(results), len(jobs))
+    LOGGER.info("[4-6/7] Resample processing complete")
 
     unperturbed_metrics = [result[1] for result in results]
     perturbed_metrics = [result[2] for result in results]
     for result in results:
         outputs.extend(result[0])
 
+    LOGGER.info("[7/7] Aggregating metrics and generating report")
     _write_aggregate_metrics(
         args.scenario,
         "unperturbed",
@@ -245,6 +264,7 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
             timestamp=args.timestamp,
         )
     )
+    LOGGER.info("Run complete: %s", outputs[-1])
     return outputs
 
 
@@ -286,6 +306,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Rerun PCA and downstream metrics/reporting from saved resampled and perturbed inputs; requires --timestamp.",
     )
+    add_logging_arguments(parser)
     return parser
 
 
@@ -295,7 +316,25 @@ def main() -> None:
         raise SystemExit("--workers must be at least 1.")
     if args.pca_only and not args.timestamp:
         raise SystemExit("--pca-only requires --timestamp.")
-    outputs = run_pipeline(args)
+    if not args.timestamp:
+        args.timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    default_log_file = (
+        Path(args.data_root)
+        / "logs"
+        / f"{args.scenario}_{args.timestamp}_{args.perturbation}.log"
+    )
+    configure_stage_logging(
+        "pipeline",
+        args.scenario,
+        args.data_root,
+        log_file=args.log_file or default_log_file,
+        no_color=args.no_color,
+    )
+    try:
+        outputs = run_pipeline(args)
+    except Exception:
+        LOGGER.exception("Pipeline failed")
+        raise
     for output in outputs:
         print(output)
 

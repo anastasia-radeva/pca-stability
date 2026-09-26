@@ -4,6 +4,7 @@ import argparse
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 import numpy as np
@@ -11,12 +12,24 @@ import pandas as pd
 import yaml
 
 try:
-    from .common import PCAPaths, PCAResult
+    from .common import (
+        LOGGER,
+        PCAPaths,
+        PCAResult,
+        add_logging_arguments,
+        configure_stage_logging,
+    )
 except ImportError:
     import sys
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from pipeline.common import PCAPaths, PCAResult
+    from pipeline.common import (
+        LOGGER,
+        PCAPaths,
+        PCAResult,
+        add_logging_arguments,
+        configure_stage_logging,
+    )
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -201,6 +214,7 @@ def run_pca_stage(
 ) -> Path:
     """Run the PCA stage for one stdpopsim scenario."""
 
+    started = time.perf_counter()
     pca_params = get_pca_parameters(pca_config_path)
     run_params = dict(pca_params)
     if input_dir is None and timestamp:
@@ -257,6 +271,7 @@ def run_pca_stage(
     output_dir = paths.evec.parent
     par_path = write_smartpca_config(paths, run_params, paths.log.with_suffix(".par"))
     if not dry_run:
+        LOGGER.info("Running smartpca for %s%s", dictionary_name, f"/{resample_name}" if resample_name else "")
         run_smartpca(paths, run_params)
 
     # Persist the exact PCA settings alongside the outputs for reproducibility.
@@ -272,6 +287,7 @@ def run_pca_stage(
         + "\n"
     )
     (output_dir / "parfile.txt").write_text(str(par_path) + "\n")
+    LOGGER.info("PCA complete in %.1fs: %s", time.perf_counter() - started, output_dir)
     return output_dir
 
 
@@ -296,7 +312,8 @@ def run_pca_for_all_resamples(
         if not resample_dirs:
             raise ValueError(f"No resamples found for timestamp '{timestamp}' in {resample_root}")
         outputs = []
-        for resample_dir in resample_dirs:
+        for index, resample_dir in enumerate(resample_dirs, start=1):
+            LOGGER.info("PCA resample %d/%d: %s", index, len(resample_dirs), resample_dir.name)
             input_dir = resample_dir
             if perturbation != "unperturbed":
                 input_dir = (
@@ -377,6 +394,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resample-name", help="Optional resample_XXXX directory")
     parser.add_argument("--all-resamples", action="store_true", help="Run PCA for every resample_* directory under the scenario")
     parser.add_argument("--dry-run", action="store_true", help="Write the par file and metadata without running smartpca")
+    add_logging_arguments(parser)
     return parser
 
 
@@ -384,6 +402,13 @@ def main() -> None:
     """CLI entrypoint."""
 
     args = build_parser().parse_args()
+    configure_stage_logging(
+        "05_pca",
+        args.scenario,
+        args.output_root,
+        log_file=args.log_file,
+        no_color=args.no_color,
+    )
     if args.all_resamples:
         output_dirs = run_pca_for_all_resamples(
             args.scenario,
