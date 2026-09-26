@@ -48,7 +48,7 @@ def configure_stage_logging(
     """Set up colored console logging and an uncolored file log for a stage CLI."""
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    log_path = Path(log_file) if log_file else Path(output_root) / "logs" / f"{stage}_{scenario}_{timestamp}.log"
+    log_path = Path(log_file) if log_file else Path(output_root) / "logs" / f"{scenario}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
     console_handler = logging.StreamHandler(sys.stderr)
@@ -69,7 +69,6 @@ def configure_stage_logging(
         handlers=[console_handler, file_handler],
         force=True,
     )
-    LOGGER.info("%s started for %s", stage, scenario)
     LOGGER.info("Log file: %s", log_path)
     return log_path
 

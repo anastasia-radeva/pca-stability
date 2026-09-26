@@ -56,19 +56,26 @@ def _run_resample(
 
     data_root = Path(args.data_root)
     replicate_name = resample_dir.name
+    perturbation_label = args.perturbation_label or args.perturbation
     outputs: list[Path] = []
-    unperturbed_pca = pca.run_pca_stage(
-        args.scenario,
-        pca_config_path=args.pca_config,
-        input_root=data_root / "03_resampled",
-        output_root=data_root / "05_pca",
-        perturbation="unperturbed",
-        input_dir=resample_dir,
-        timestamp=args.timestamp,
-        resample_name=replicate_name,
-        dry_run=args.dry_run,
+    unperturbed_pca = (
+        data_root / "05_pca" / args.scenario / "unperturbed" / args.timestamp / replicate_name
     )
-    outputs.append(unperturbed_pca)
+    if not args.reuse_inputs or not (unperturbed_pca / "combined.evec").exists():
+        unperturbed_pca = pca.run_pca_stage(
+            args.scenario,
+            pca_config_path=args.pca_config,
+            input_root=data_root / "03_resampled",
+            output_root=data_root / "05_pca",
+            perturbation="unperturbed",
+            input_dir=resample_dir,
+            timestamp=args.timestamp,
+            resample_name=replicate_name,
+            dry_run=args.dry_run,
+        )
+        outputs.append(unperturbed_pca)
+    else:
+        LOGGER.info("%s: reusing baseline PCA", replicate_name)
 
     if pca_only or args.perturbation == "unperturbed":
         if args.perturbation == "unperturbed":
@@ -78,7 +85,7 @@ def _run_resample(
                 data_root
                 / "04_perturbed"
                 / args.scenario
-                / args.perturbation
+                / perturbation_label
                 / args.timestamp
                 / replicate_name
             )
@@ -91,6 +98,7 @@ def _run_resample(
             output_root=data_root / "04_perturbed",
             baseline_pca_root=data_root / "05_pca",
             perturbation=args.perturbation,
+            output_perturbation=perturbation_label,
             keep_fractions=parse_keep_fractions(args.keep_fractions),
             population=args.population,
             removal_fraction=args.removal_fraction,
@@ -107,7 +115,7 @@ def _run_resample(
         pca_config_path=args.pca_config,
         input_root=data_root / "04_perturbed",
         output_root=data_root / "05_pca",
-        perturbation=args.perturbation,
+        perturbation=perturbation_label,
         input_dir=perturbed_dir,
         timestamp=args.timestamp,
         resample_name=replicate_name,
@@ -117,7 +125,7 @@ def _run_resample(
 
     metric_root = data_root / "06_metrics"
     perturbed_metric = metrics_stage.summarise_single_result(
-        f"{args.scenario}/{args.perturbation}/{args.timestamp}/{replicate_name}",
+        f"{args.scenario}/{perturbation_label}/{args.timestamp}/{replicate_name}",
         pca_root=data_root / "05_pca",
         output_root=metric_root,
         comparison_dir=unperturbed_pca,
@@ -173,6 +181,14 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
         if not resample_dirs:
             raise ValueError(f"No saved resamples found for timestamp '{args.timestamp}': {resample_root}")
         LOGGER.info("Using %d saved resamples", len(resample_dirs))
+    elif args.reuse_inputs:
+        resample_root = data_root / "03_resampled" / args.scenario / args.timestamp
+        resample_dirs = sorted(
+            path for path in resample_root.glob("resample_*") if path.is_dir()
+        )
+        if not resample_dirs:
+            raise ValueError(f"No saved resamples found for timestamp '{args.timestamp}': {resample_root}")
+        LOGGER.info("Reusing %d saved resamples from %s", len(resample_dirs), resample_root)
     else:
         LOGGER.info("[1/7] Simulating scenario")
         outputs.append(
@@ -186,7 +202,6 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
                 timestamp=args.timestamp,
             )
         )
-        LOGGER.info("[1/7] Simulation complete")
         LOGGER.info("[2/7] Preprocessing simulation data")
         outputs.append(
             preprocess.preprocess_scenario(
@@ -211,7 +226,6 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
         )
         resample_dirs = [result.dataset_dir for result in resampled_results]
         outputs.extend(resample_dirs)
-        LOGGER.info("[3/7] Created %d bootstrap resamples", len(resample_dirs))
 
     jobs = [(args, resample_dir, index) for index, resample_dir in enumerate(resample_dirs)]
     LOGGER.info("[4-6/7] Processing %d resamples with %d worker(s)", len(jobs), args.workers)
@@ -231,7 +245,6 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
             for future in as_completed(futures):
                 results.append(future.result())
                 LOGGER.info("Resample %d/%d complete", len(results), len(jobs))
-    LOGGER.info("[4-6/7] Resample processing complete")
 
     unperturbed_metrics = [result[1] for result in results]
     perturbed_metrics = [result[2] for result in results]
@@ -248,7 +261,7 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
     )
     _write_aggregate_metrics(
         args.scenario,
-        args.perturbation,
+        args.perturbation_label or args.perturbation,
         perturbed_metrics,
         data_root / "06_metrics",
         args.timestamp,
@@ -259,7 +272,7 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
             scenarios=[args.scenario],
             metrics_root=data_root / "06_metrics",
             output_root=data_root / "07_report",
-            perturbation=args.perturbation,
+            perturbation=args.perturbation_label or args.perturbation,
             n_boot=args.n_boot,
             timestamp=args.timestamp,
         )
@@ -291,6 +304,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--holdout-seed", type=int)
     parser.add_argument("--perturbation", default="unperturbed")
+    parser.add_argument(
+        "--perturbation-label",
+        help="Distinct output label for this pathway, such as random_YRI_0.1.",
+    )
     parser.add_argument("--population")
     parser.add_argument("--keep-fractions")
     parser.add_argument("--removal-fraction", type=float)
@@ -306,6 +323,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Rerun PCA and downstream metrics/reporting from saved resampled and perturbed inputs; requires --timestamp.",
     )
+    parser.add_argument(
+        "--reuse-inputs",
+        action="store_true",
+        help="Reuse simulation, preprocessing, resamples, and existing baseline PCA from --timestamp.",
+    )
     add_logging_arguments(parser)
     return parser
 
@@ -316,6 +338,8 @@ def main() -> None:
         raise SystemExit("--workers must be at least 1.")
     if args.pca_only and not args.timestamp:
         raise SystemExit("--pca-only requires --timestamp.")
+    if args.reuse_inputs and not args.timestamp:
+        raise SystemExit("--reuse-inputs requires --timestamp.")
     if not args.timestamp:
         args.timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     default_log_file = (

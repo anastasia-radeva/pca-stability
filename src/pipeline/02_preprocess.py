@@ -339,12 +339,6 @@ def preprocess_scenario(
         snp_path.open("w") as combined_snp,
     ):
         for index, simulation_dir in enumerate(simulation_directories, start=1):
-            LOGGER.info(
-                "Simulation %d/%d: %s",
-                index,
-                len(simulation_directories),
-                simulation_dir.name,
-            )
             run_label = simulation_dir.name
             vcf_path = export_tree_sequence_to_vcf(
                 simulation_dir / "simulation.ts",
@@ -369,12 +363,6 @@ def preprocess_scenario(
             total_multiallelic += stats.multiallelic_sites
             per_simulation_stats.append(
                 f"{run_label}: written_sites={stats.written_sites}, multiallelic_sites={stats.multiallelic_sites}, skipped_sites={stats.skipped_sites}"
-            )
-            LOGGER.info(
-                "Simulation %d/%d converted (%d sites retained)",
-                index,
-                len(simulation_directories),
-                stats.written_sites,
             )
 
             # Keep the original VCF so the multiallelic simulation output remains visible.

@@ -258,6 +258,7 @@ def perturb_dataset(
     output_root: str | Path = DEFAULT_OUTPUT_ROOT,
     baseline_pca_root: str | Path = DEFAULT_BASELINE_PCA_ROOT,
     perturbation: str = "unperturbed",
+    output_perturbation: str | None = None,
     keep_fractions=None,
     population: str | None = None,
     removal_fraction: float | None = None,
@@ -293,7 +294,7 @@ def perturb_dataset(
             timestamp=timestamp,
         )
 
-    output_dir = Path(output_root) / scenario / perturbation
+    output_dir = Path(output_root) / scenario / (output_perturbation or perturbation)
     if timestamp:
         output_dir /= timestamp
     if resample_name:
@@ -328,7 +329,7 @@ def perturb_dataset(
         poplist=output_dir / "combined.pops",
         retained_count=len(retained_records),
         removed_count=len(removed_records),
-        perturbation=perturbation,
+        perturbation=output_perturbation or perturbation,
     )
 
 
@@ -339,6 +340,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT))
     parser.add_argument("--baseline-pca-root", default=str(DEFAULT_BASELINE_PCA_ROOT))
     parser.add_argument("--perturbation", default="unperturbed")
+    parser.add_argument("--output-perturbation", help="Optional distinct output directory label")
     parser.add_argument("--resample-name", help="Optional resample_XXXX directory to perturb.")
     parser.add_argument("--timestamp", help="Run timestamp for resampled inputs and outputs")
     parser.add_argument("--removal-fraction", type=float, help="Fraction to remove from the target population (0.1-0.9).")
@@ -378,6 +380,7 @@ def main() -> None:
             output_root=args.output_root,
             baseline_pca_root=args.baseline_pca_root,
             perturbation=args.perturbation,
+            output_perturbation=args.output_perturbation,
             population=args.population,
             keep_fractions=parse_keep_fractions(args.keep_fractions),
             seed=args.seed,

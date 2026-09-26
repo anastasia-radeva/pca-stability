@@ -97,8 +97,10 @@ as the baseline. PCA, metrics, and reports are read and written only within the 
 
 ## Run all study pathways
 
-The script runs all configured scenarios, populations, removal fractions, and
-both sampling strategies:
+The script creates simulation, preprocessing, resamples, and unperturbed
+baseline PCA once per scenario, then reuses them for all populations, removal
+fractions, and both perturbation strategies. Each pathway gets a distinct output
+label, while sharing the scenario's run timestamp:
 
 ```bash
 chmod +x src/run_all_paths.sh
@@ -107,6 +109,25 @@ chmod +x src/run_all_paths.sh
 
 Edit `ROOT`, `RESAMPLES`, `WORKERS`, and `PC_COUNT` at the top of the script
 before running it.
+
+For manual runs, run the first pathway normally, then pass its timestamp with
+`--reuse-inputs` for subsequent perturbations. For example:
+
+```bash
+uv run python src/run.py \
+  --scenario OutOfAfrica_3G09_chr22 \
+  --perturbation non_random \
+  --perturbation-label nonrandom_YRI_0.3 \
+  --population YRI \
+  --removal-fraction 0.3 \
+  --timestamp <timestamp-from-first-run> \
+  --reuse-inputs \
+  --data-root data
+```
+
+`--reuse-inputs` skips simulation, preprocessing, and resampling, and reuses
+existing baseline PCA results when available. It requires a timestamp with
+saved resamples.
 
 ## Main results
 

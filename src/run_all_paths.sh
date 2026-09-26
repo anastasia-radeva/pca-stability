@@ -5,22 +5,49 @@ ROOT="data"
 RESAMPLES=100
 WORKERS=16
 PC_COUNT=100
+RUN_TIMESTAMP=""
+INPUTS_READY=0
+
+run_pathway() {
+    local label="$1"
+    shift
+
+    if [[ "$INPUTS_READY" -eq 1 ]]; then
+        uv run python src/run.py \
+            "$@" \
+            --timestamp "$RUN_TIMESTAMP" \
+            --perturbation-label "$label" \
+            --resample-count "$RESAMPLES" \
+            --workers "$WORKERS" \
+            --pc-count "$PC_COUNT" \
+            --write-tsv \
+            --data-root "$ROOT" \
+            --reuse-inputs
+    else
+        uv run python src/run.py \
+            "$@" \
+            --timestamp "$RUN_TIMESTAMP" \
+            --perturbation-label "$label" \
+            --resample-count "$RESAMPLES" \
+            --workers "$WORKERS" \
+            --pc-count "$PC_COUNT" \
+            --write-tsv \
+            --data-root "$ROOT"
+    fi
+
+    INPUTS_READY=1
+}
 
 run_random() {
     local scenario="$1"
     local population="$2"
     local fraction="$3"
 
-    uv run python src/run.py \
+    run_pathway "random_${population}_${fraction}" \
         --scenario "$scenario" \
         --perturbation random \
         --population "$population" \
-        --removal-fraction "$fraction" \
-        --resample-count "$RESAMPLES" \
-        --workers "$WORKERS" \
-        --pc-count "$PC_COUNT" \
-        --write-tsv \
-        --data-root "$ROOT"
+        --removal-fraction "$fraction"
 }
 
 run_nonrandom() {
@@ -28,31 +55,21 @@ run_nonrandom() {
     local population="$2"
     local fraction="$3"
 
-    uv run python src/run.py \
+    run_pathway "nonrandom_${population}_${fraction}" \
         --scenario "$scenario" \
         --perturbation non_random \
         --population "$population" \
-        --removal-fraction "$fraction" \
-        --resample-count "$RESAMPLES" \
-        --workers "$WORKERS" \
-        --pc-count "$PC_COUNT" \
-        --write-tsv \
-        --data-root "$ROOT"
+        --removal-fraction "$fraction"
 }
 
 run_remove_population() {
     local scenario="$1"
     local population="$2"
 
-    uv run python src/run.py \
+    run_pathway "remove_population_${population}" \
         --scenario "$scenario" \
         --perturbation remove_population \
-        --population "$population" \
-        --resample-count "$RESAMPLES" \
-        --workers "$WORKERS" \
-        --pc-count "$PC_COUNT" \
-        --write-tsv \
-        --data-root "$ROOT"
+        --population "$population"
 }
 
 FRACTIONS=(0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9)
@@ -60,6 +77,9 @@ FRACTIONS=(0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9)
 run_scenario() {
     local scenario="$1"
     shift
+    RUN_TIMESTAMP="$(date +%Y%m%d_%H%M%S)_$$"
+    INPUTS_READY=0
+    echo "Scenario $scenario uses shared run timestamp $RUN_TIMESTAMP"
     for population in "$@"; do
         for fraction in "${FRACTIONS[@]}"; do
             run_random "$scenario" "$population" "$fraction"
