@@ -77,7 +77,7 @@ METRIC_SPECS = (
     },
     {
         "name": "projected_mahalanobis_distance",
-        "label": "Projected-sample Mahalanobis distance",
+        "label": "Projected-sample Mahalanobis distance (PC1-PC2)",
         "kind": "grouped_scalar",
         "source": "single_result_metrics.projected_sample_distances.population_summary.records",
         "value_column": "mean_mahalanobis_distance",
@@ -85,7 +85,7 @@ METRIC_SPECS = (
     },
     {
         "name": "projection_assignment_accuracy",
-        "label": "Projection source-population accuracy",
+        "label": "Projection source-population accuracy (PC1-PC2)",
         "kind": "grouped_scalar",
         "source": "single_result_metrics.projected_sample_distances.population_summary.records",
         "value_column": "source_population_nearest_accuracy",
@@ -93,7 +93,7 @@ METRIC_SPECS = (
     },
     {
         "name": "projection_distance_margin",
-        "label": "Projection Mahalanobis distance margin",
+        "label": "Projection Mahalanobis distance margin (PC1-PC2)",
         "kind": "grouped_scalar",
         "source": "single_result_metrics.projected_sample_distances.population_summary.records",
         "value_column": "mean_distance_margin",

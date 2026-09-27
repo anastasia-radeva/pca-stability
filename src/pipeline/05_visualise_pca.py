@@ -8,6 +8,7 @@ from itertools import cycle
 from pathlib import Path
 
 import pandas as pd
+import numpy as np
 
 try:
     from .common import LOGGER, add_logging_arguments, configure_stage_logging
@@ -33,6 +34,7 @@ PLOT_COLOR = "#74A12E"
 REFERENCE_COLOR = "#FB7A2A"
 INTERVAL_COLOR = "#E9AEB2"
 POPULATION_COLORS = [PLOT_COLOR, REFERENCE_COLOR, INTERVAL_COLOR]
+PROJECTION_PC_COUNT = 2
 
 FONT_PATH = Path("/Users/anastasia/Library/Fonts/LibreFranklin-Regular.otf")
 TITLE_FONT_SIZE = 24
@@ -91,10 +93,10 @@ def plot_single_pca(
     input_root: str | Path,
     output_root: str | Path,
 ) -> Path:
-    """Create a PC1-vs-PC2 scatter plot for one smartpca result file."""
+    """Plot reference samples and projected samples, marking misassignments."""
 
-    evec_path = Path(evec_path)
-    input_root = Path(input_root)
+    evec_path = Path(evec_path).resolve()
+    input_root = Path(input_root).resolve()
     output_root = Path(output_root)
     if not evec_path.exists():
         raise ValueError(f"Could not find PCA result file {evec_path}.")
@@ -106,25 +108,97 @@ def plot_single_pca(
 
     output_dir = output_root / relative_dir
     output_dir.mkdir(parents=True, exist_ok=True)
-    plot_label = relative_dir.as_posix() if str(relative_dir) else evec_path.parent.name
-
     eigenvalues, frame = parse_evec(evec_path)
     explained = variance_percentages(eigenvalues)
 
-    fig, ax = plt.subplots(figsize=(8, 6))
+    populations = sorted(
+        population for population in frame["population"].unique()
+        if not str(population).endswith("_holdout")
+    )
     color_by_population = {
         population: color
-        for population, color in zip(sorted(frame["population"].unique()), cycle(POPULATION_COLORS))
+        for population, color in zip(populations, cycle(POPULATION_COLORS))
     }
-    for population, subset in frame.groupby("population"):
+    holdout_mask = frame["population"].astype(str).str.endswith("_holdout")
+    reference = frame.loc[~holdout_mask]
+    projected = frame.loc[holdout_mask].copy()
+    projected["source_population"] = projected["population"].str.removesuffix("_holdout")
+    pc_columns = [f"PC{i}" for i in range(1, PROJECTION_PC_COUNT + 1)]
+    missing_pc_columns = [column for column in pc_columns if column not in frame.columns]
+    if not projected.empty and missing_pc_columns:
+        raise ValueError(
+            f"{evec_path} does not contain PC1 and PC2 required for projection assignments."
+        )
+
+    nearest_populations: dict[str, str] = {}
+    if not projected.empty:
+        fitted_populations = {}
+        for population, subset in reference.groupby("population"):
+            values = subset[pc_columns].to_numpy(dtype=float)
+            if len(values) >= 2:
+                centered = values - values.mean(axis=0)
+                covariance = centered.T @ centered / len(values)
+                try:
+                    precision = np.linalg.inv(covariance)
+                except np.linalg.LinAlgError as exc:
+                    raise ValueError(
+                        f"Cannot compute projection assignments for population '{population}': "
+                        "the empirical PC1-PC2 covariance matrix is singular."
+                    ) from exc
+                fitted_populations[str(population)] = (
+                    values.mean(axis=0),
+                    precision,
+                )
+
+        for _, sample in projected.iterrows():
+            sample_vector = sample[pc_columns].to_numpy(dtype=float)
+            distances = {}
+            for population, (centroid, precision) in fitted_populations.items():
+                delta = sample_vector - centroid
+                distances[population] = float(np.sqrt(max(0.0, delta @ precision @ delta)))
+            if distances:
+                nearest_populations[str(sample["sample_id"])] = min(distances, key=distances.get)
+    projected["nearest_population"] = projected["sample_id"].map(nearest_populations)
+
+    fig, ax = plt.subplots(figsize=(9, 7))
+    for population, subset in reference.groupby("population"):
         ax.scatter(
             subset["PC1"],
             subset["PC2"],
-            s=20,
-            alpha=0.8,
+            s=22,
+            alpha=0.65,
             color=color_by_population[population],
             label=population,
         )
+    for (source, nearest), subset in projected.groupby(
+        ["source_population", "nearest_population"], dropna=False
+    ):
+        misassigned = source != nearest
+        if misassigned:
+            ax.scatter(
+                subset["PC1"],
+                subset["PC2"],
+                s=58,
+                alpha=0.95,
+                marker="x",
+                color="#D62728",
+                linewidths=1.5,
+                label=f"{source} holdout -> {nearest} (misassigned)",
+                zorder=3,
+            )
+        else:
+            ax.scatter(
+                subset["PC1"],
+                subset["PC2"],
+                s=42,
+                alpha=0.95,
+                marker="o",
+                facecolors="none",
+                edgecolors=color_by_population.get(source, "#555555"),
+                linewidths=1.5,
+                label=f"{source} holdout (assigned correctly)",
+                zorder=3,
+            )
 
     x_label = "PC1"
     y_label = "PC2"
@@ -132,17 +206,24 @@ def plot_single_pca(
         x_label = f"PC1 ({explained[0]:.2f}% var.)"
         y_label = f"PC2 ({explained[1]:.2f}% var.)"
 
-    ax.set_title(plot_label, fontsize=TITLE_FONT_SIZE, pad=14)
+    ax.set_title(
+        f"{evec_path.parent.name} | Mahalanobis assignment (PC1-PC2)",
+        fontsize=18,
+        pad=14,
+    )
     ax.set_xlabel(x_label, fontsize=AXIS_LABEL_FONT_SIZE, labelpad=10)
     ax.set_ylabel(y_label, fontsize=AXIS_LABEL_FONT_SIZE, labelpad=10)
     ax.tick_params(axis="both", labelsize=TICK_FONT_SIZE)
     ax.legend(
-        title="Population",
+        title="Reference population / projected holdout",
         title_fontsize=LEGEND_TITLE_FONT_SIZE,
-        fontsize=LEGEND_FONT_SIZE,
+        fontsize=min(LEGEND_FONT_SIZE, 11),
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.16),
+        ncol=2,
     )
     ax.grid(alpha=0.2)
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.12, 1, 1))
 
     output_path = output_dir / "pca_pc1_pc2.pdf"
     output_path_png = output_dir / "pca_pc1_pc2.png"
@@ -157,12 +238,17 @@ def plot_pca_tree(
     *,
     pca_root: str | Path = DEFAULT_PCA_ROOT,
     output_root: str | Path = DEFAULT_OUTPUT_ROOT,
+    evec_path: str | Path | None = None,
 ) -> list[Path]:
     """Plot every smartpca output file found under one scenario tree."""
 
     scenario_root = Path(pca_root) / scenario
     output_scenario_root = Path(output_root) / scenario
-    evec_files = discover_evec_files(scenario_root)
+    evec_files = (
+        [Path(evec_path)]
+        if evec_path is not None
+        else discover_evec_files(scenario_root)
+    )
     outputs: list[Path] = []
     started = time.perf_counter()
     LOGGER.info("Plotting %d PCA result(s)", len(evec_files))
@@ -194,6 +280,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(DEFAULT_OUTPUT_ROOT),
         help="Directory where the PCA plot should be written",
     )
+    parser.add_argument(
+        "--evec",
+        help="Plot only this .evec file instead of every PCA result under the scenario.",
+    )
     add_logging_arguments(parser)
 
     return parser
@@ -214,6 +304,7 @@ def main() -> None:
         args.scenario,
         pca_root=args.pca_root,
         output_root=args.output_root,
+        evec_path=args.evec,
     )
     for output_path in output_paths:
         print(output_path)

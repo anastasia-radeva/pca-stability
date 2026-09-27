@@ -12,7 +12,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy.linalg import subspace_angles
-from sklearn.covariance import LedoitWolf
 
 try:
     from .common import LOGGER, add_logging_arguments, configure_stage_logging, parse_evec
@@ -25,6 +24,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PCA_ROOT = PROJECT_ROOT / "data" / "05_pca"
 DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "data" / "06_metrics"
 PROJECTED_SUFFIX = "_holdout"
+PROJECTION_PC_COUNT = 2
 
 # helper
 def dataframe_records(frame: pd.DataFrame) -> list[dict]:
@@ -169,20 +169,18 @@ def split_projected_population(population: str, suffix: str = PROJECTED_SUFFIX) 
 
 def compute_projected_sample_distances(
     frame: pd.DataFrame,
-    pc_count: int,
     *,
     suffix: str = PROJECTED_SUFFIX,
 ) -> pd.DataFrame:
-    """Measure projected samples with regularized Mahalanobis distances.
+    """Measure projected samples with regularized Mahalanobis distances in PC1-PC2.
 
     smartpca projects samples whose population labels are absent from the poplist.
     The covariance for each centroid is estimated from non-held-out samples only.
-    Ledoit-Wolf shrinkage keeps the covariance invertible without using projected
-    samples to define the reference populations.
+    The empirical covariance uses only non-held-out reference samples.
     """
 
-    pc_cols = pc_columns(frame, pc_count)
-    if not pc_cols:
+    pc_cols = [f"PC{index}" for index in range(1, PROJECTION_PC_COUNT + 1)]
+    if any(column not in frame.columns for column in pc_cols):
         return pd.DataFrame()
 
     annotated = frame.copy()
@@ -195,19 +193,24 @@ def compute_projected_sample_distances(
     if reference.empty or projected.empty:
         return pd.DataFrame()
 
-    centroids = compute_population_centroids(reference, pc_count=pc_count)
     reference_groups = {
         str(population): group[pc_cols].to_numpy(dtype=float)
         for population, group in reference.groupby("population", sort=True)
     }
-    fitted_populations = {
-        population: (
-            values.mean(axis=0),
-            LedoitWolf().fit(values).precision_,
-        )
-        for population, values in reference_groups.items()
-        if len(values) >= 2
-    }
+    fitted_populations = {}
+    for population, values in reference_groups.items():
+        if len(values) < 2:
+            continue
+        centered = values - values.mean(axis=0)
+        covariance = centered.T @ centered / len(values)
+        try:
+            precision = np.linalg.inv(covariance)
+        except np.linalg.LinAlgError as exc:
+            raise ValueError(
+                f"Cannot compute projection distances for population '{population}': "
+                "the empirical PC1-PC2 covariance matrix is singular."
+            ) from exc
+        fitted_populations[population] = (values.mean(axis=0), precision)
     if not fitted_populations:
         return pd.DataFrame()
 
@@ -526,7 +529,7 @@ def summarise_single_result(
     population_centroids = compute_population_centroids(frame, pc_count=pc_count)
     centroid_distance_table = compute_centroid_distances(population_centroids, pc_count=pc_count)
     LOGGER.info("Computing projected-sample distances")
-    projected_distance_table = compute_projected_sample_distances(frame, pc_count=pc_count)
+    projected_distance_table = compute_projected_sample_distances(frame)
     projected_population_summary = pd.DataFrame()
     if not projected_distance_table.empty:
         projected_population_summary = (
@@ -567,6 +570,8 @@ def summarise_single_result(
         "parameters": {
             "tw_alpha": tw_alpha,
             "pc_count": pc_count,
+            "projection_distance_pc_count": PROJECTION_PC_COUNT,
+            "projection_distance_covariance": "empirical (unregularized)",
             "variance_threshold": variance_threshold,
         },
         "single_result_metrics": {
