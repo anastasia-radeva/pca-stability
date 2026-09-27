@@ -16,11 +16,11 @@ try:
         IndividualRecord,
         add_logging_arguments,
         configure_stage_logging,
+        parse_evec,
         read_individual_records,
         write_individual_records,
         write_population_file,
     )
-    from . import pca as pca_stage
 except ImportError:
     import sys
 
@@ -30,11 +30,11 @@ except ImportError:
         IndividualRecord,
         add_logging_arguments,
         configure_stage_logging,
+        parse_evec,
         read_individual_records,
         write_individual_records,
         write_population_file,
     )
-    from pipeline import pca as pca_stage
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -114,7 +114,7 @@ def load_baseline_pca_frame(
     evec_path /= "combined.evec"
     if not evec_path.exists():
         raise ValueError(f"Missing baseline PCA output for '{scenario}': {evec_path}")
-    _, frame = pca_stage.parse_evec(evec_path)
+    _, frame = parse_evec(evec_path)
     return frame
 
 

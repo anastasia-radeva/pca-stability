@@ -60,6 +60,10 @@ uv run python src/run.py \
   --data-root data
 ```
 
+With multiple workers, each worker's PCA, perturbation, and metrics progress is
+forwarded into the same terminal and log file as the main run. The default log
+is under `data/logs/`; use `--log-file /path/to/run.log` to choose its location.
+
 ## Reuse a previous run
 
 To rerun PCA and regenerate metrics and the report from an existing run, provide
@@ -106,9 +110,41 @@ label, while sharing the scenario's run timestamp:
 chmod +x src/run_all_paths.sh
 ./src/run_all_paths.sh
 ```
+`run_all_paths.sh` processes YRI, then CEU, then CHB. 
+For each population, it runs fractions 0.1 through 0.9; 
+at each fraction it runs random first, then non-random. 
+After all nine fractions for that population, it runs complete population removal.
+
+``` text
+YRI: random 0.1, non-random 0.1
+random 0.2, non-random 0.2
+...
+random 0.9, non-random 0.9
+remove YRI completely
+CEU: same sequence
+CHB: same sequence
+```
+
+That is 19 pathways per population, 57 total. The first pathway creates the shared simulation, preprocessing, and resamples; subsequent pathways reuse them.
 
 Edit `ROOT`, `RESAMPLES`, `WORKERS`, and `PC_COUNT` at the top of the script
 before running it.
+
+To run only the non-random and complete population-removal pathways against an
+existing run, set its timestamp and disable random pathways. For the saved
+OutOfAfrica run from e.g. 2026-09-26:
+
+```bash
+RUN_TIMESTAMP=20260926_165643_12676 \
+RUN_RANDOM=0 \
+./src/run_all_paths.sh
+```
+
+When the selected timestamp already has resamples, the script automatically
+uses `--reuse-inputs` and skips simulation, preprocessing, and resampling. The
+non-random pathway will reuse saved baseline PCA where present and calculate any
+missing baseline PCA before applying the perturbation. Set
+`RUN_REMOVE_POPULATION=0` if you want to run only non-random pathways.
 
 For manual runs, run the first pathway normally, then pass its timestamp with
 `--reuse-inputs` for subsequent perturbations. For example:

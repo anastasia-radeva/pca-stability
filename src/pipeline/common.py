@@ -9,6 +9,9 @@ from pathlib import Path
 import sys
 from typing import Sequence
 
+import numpy as np
+import pandas as pd
+
 
 LOGGER = logging.getLogger("pca_stability")
 
@@ -71,6 +74,20 @@ def configure_stage_logging(
     )
     LOGGER.info("Log file: %s", log_path)
     return log_path
+
+
+def parse_evec(evec_path: str | Path) -> tuple[np.ndarray, pd.DataFrame]:
+    """Parse a smartpca .evec file into eigenvalues and labeled coordinates."""
+
+    path = Path(evec_path)
+    with path.open() as handle:
+        eigenvalue_line = handle.readline().strip().split()[1:]
+    eigenvalues = np.array([float(value) for value in eigenvalue_line], dtype=float)
+
+    frame = pd.read_csv(path, sep=r"\s+", skiprows=1, header=None)
+    pc_columns = [f"PC{i}" for i in range(1, frame.shape[1] - 1)]
+    frame.columns = ["sample_id", *pc_columns, "population"]
+    return eigenvalues, frame
 
 
 @dataclass(frozen=True)

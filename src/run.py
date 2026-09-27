@@ -4,6 +4,9 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime
 import json
+import logging
+import multiprocessing
+from logging.handlers import QueueHandler, QueueListener
 import time
 from pathlib import Path
 
@@ -18,6 +21,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_ROOT = PROJECT_ROOT / "data"
 DEFAULT_STDPOPSIM_CONFIG = PROJECT_ROOT / "conf" / "parameters" / "stdpopsim.yml"
 DEFAULT_PCA_CONFIG = PROJECT_ROOT / "conf" / "parameters" / "pca.yml"
+
+
+def _configure_worker_logging(log_queue) -> None:
+    root_logger = logging.getLogger()
+    root_logger.handlers.clear()
+    root_logger.addHandler(QueueHandler(log_queue))
+    root_logger.setLevel(logging.INFO)
 
 
 def _write_aggregate_metrics(
@@ -59,20 +69,6 @@ def _run_resample(
     replicate_name = resample_dir.name
     perturbation_label = args.perturbation_label or args.perturbation
     outputs: list[Path] = []
-
-    if args.workers > 1:
-        worker_log = (
-            data_root
-            / "logs"
-            / f"{args.scenario}_{args.timestamp}_{perturbation_label}_{replicate_name}.log"
-        )
-        configure_stage_logging(
-            f"resample-{replicate_name}",
-            args.scenario,
-            data_root / "logs",
-            log_file=worker_log,
-            no_color=args.no_color,
-        )
 
     stage_started = time.perf_counter()
     LOGGER.info("[%s] PCA: fitting baseline on unperturbed data", replicate_name)
@@ -278,7 +274,7 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
     jobs = [(args, resample_dir, index) for index, resample_dir in enumerate(resample_dirs)]
     LOGGER.info("[4-6/7] Processing %d resamples with %d worker(s)", len(jobs), args.workers)
     if args.workers > 1:
-        LOGGER.info("Each worker writes detailed PCA/metrics progress to %s/logs", data_root)
+        LOGGER.info("Worker progress is forwarded to this run's log file")
     if args.workers == 1:
         results = []
         for index, job in enumerate(jobs, start=1):
@@ -286,15 +282,37 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
             results.append(_run_resample(*job, pca_only=args.pca_only))
             LOGGER.info("Resample %d/%d complete: %s", index, len(jobs), job[1].name)
     else:
-        with ProcessPoolExecutor(max_workers=args.workers) as executor:
-            futures = {
-                executor.submit(_run_resample, *job, pca_only=args.pca_only): job
-                for job in jobs
-            }
-            results = []
-            for future in as_completed(futures):
-                results.append(future.result())
-                LOGGER.info("Resample %d/%d complete", len(results), len(jobs))
+        log_queue = multiprocessing.Queue()
+        listener = QueueListener(
+            log_queue,
+            *logging.getLogger().handlers,
+            respect_handler_level=True,
+        )
+        listener.start()
+        try:
+            with ProcessPoolExecutor(
+                max_workers=args.workers,
+                initializer=_configure_worker_logging,
+                initargs=(log_queue,),
+            ) as executor:
+                futures = {
+                    executor.submit(_run_resample, *job, pca_only=args.pca_only): job
+                    for job in jobs
+                }
+                results = []
+                for future in as_completed(futures):
+                    job = futures[future]
+                    results.append(future.result())
+                    LOGGER.info(
+                        "Resample %d/%d complete: %s",
+                        len(results),
+                        len(jobs),
+                        job[1].name,
+                    )
+        finally:
+            listener.stop()
+            log_queue.close()
+            log_queue.join_thread()
 
     unperturbed_metrics = [result[1] for result in results]
     perturbed_metrics = [result[2] for result in results]

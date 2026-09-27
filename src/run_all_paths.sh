@@ -5,7 +5,10 @@ ROOT="data"
 RESAMPLES=100
 WORKERS=16
 PC_COUNT=100
-RUN_TIMESTAMP=""
+RUN_TIMESTAMP="${RUN_TIMESTAMP:-}"
+RUN_RANDOM="${RUN_RANDOM:-1}"
+RUN_NONRANDOM="${RUN_NONRANDOM:-1}"
+RUN_REMOVE_POPULATION="${RUN_REMOVE_POPULATION:-1}"
 INPUTS_READY=0
 
 run_pathway() {
@@ -77,16 +80,28 @@ FRACTIONS=(0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9)
 run_scenario() {
     local scenario="$1"
     shift
-    RUN_TIMESTAMP="$(date +%Y%m%d_%H%M%S)_$$"
-    INPUTS_READY=0
+    if [[ -z "$RUN_TIMESTAMP" ]]; then
+        RUN_TIMESTAMP="$(date +%Y%m%d_%H%M%S)_$$"
+    fi
+    if [[ -d "$ROOT/03_resampled/$scenario/$RUN_TIMESTAMP" ]]; then
+        INPUTS_READY=1
+    else
+        INPUTS_READY=0
+    fi
     echo "Scenario $scenario uses shared run timestamp $RUN_TIMESTAMP"
     for population in "$@"; do
         for fraction in "${FRACTIONS[@]}"; do
-            run_random "$scenario" "$population" "$fraction"
-            run_nonrandom "$scenario" "$population" "$fraction"
+            if [[ "$RUN_RANDOM" == "1" ]]; then
+                run_random "$scenario" "$population" "$fraction"
+            fi
+            if [[ "$RUN_NONRANDOM" == "1" ]]; then
+                run_nonrandom "$scenario" "$population" "$fraction"
+            fi
         done
 
-        run_remove_population "$scenario" "$population"
+        if [[ "$RUN_REMOVE_POPULATION" == "1" ]]; then
+            run_remove_population "$scenario" "$population"
+        fi
     done
 }
 

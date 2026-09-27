@@ -15,10 +15,10 @@ from scipy.linalg import subspace_angles
 from sklearn.covariance import LedoitWolf
 
 try:
-    from .common import LOGGER, add_logging_arguments, configure_stage_logging
+    from .common import LOGGER, add_logging_arguments, configure_stage_logging, parse_evec
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from pipeline.common import LOGGER, add_logging_arguments, configure_stage_logging
+    from pipeline.common import LOGGER, add_logging_arguments, configure_stage_logging, parse_evec
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -33,21 +33,6 @@ def dataframe_records(frame: pd.DataFrame) -> list[dict]:
     if frame.empty:
         return []
     return json.loads(frame.to_json(orient="records"))
-
-# helper
-def parse_evec(evec_path: str | Path) -> tuple[np.ndarray, pd.DataFrame]:
-    """Parse a smartpca .evec file into eigenvalues and a coordinate table."""
-
-    evec_path = Path(evec_path)
-    with evec_path.open() as handle:
-        eigenvalue_line = handle.readline().strip().split()[1:]
-    eigenvalues = np.array([float(value) for value in eigenvalue_line], dtype=float)
-
-    frame = pd.read_csv(evec_path, sep=r"\s+", skiprows=1, header=None)
-    pc_columns = [f"PC{i}" for i in range(1, frame.shape[1] - 1)]
-    frame.columns = ["sample_id", *pc_columns, "population"]
-    return eigenvalues, frame
-
 
 def parse_tracy_widom(log_path: str | Path, alpha: float = 0.05) -> pd.DataFrame:
     """Extract Patterson-style Tracy-Widom statistics from the smartpca log."""
