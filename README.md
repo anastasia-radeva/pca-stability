@@ -99,15 +99,22 @@ runs fractions 0.1–0.9, random then non-random at each fraction, and finally
 complete population removal: 19 pathways per population, 57 total. Simulation,
 preprocessing, resampling, and baseline PCA are shared across pathways.
 
-To resume a saved run and skip pathways, set their corresponding variable to 0 in the script. 
-For example, to skip all random pathways:
+The script completes the first enabled pathway synchronously to create or
+verify shared inputs and baseline results. It then runs up to `PATHWAY_JOBS`
+pathways concurrently; each pathway uses `WORKERS` resample workers. The
+defaults (`PATHWAY_JOBS=4`, `WORKERS=4`) allow up to 16 worker processes at
+once. Keep their product within the CPUs allocated to your job. Each
+pathway has its own log in `data/logs/`.
+
+To resume a saved run and skip random pathways:
 
 ```bash
-RUN_TIMESTAMP=<timestamp> 
-RUN_RANDOM=0 
+RUN_TIMESTAMP=<timestamp> RUN_RANDOM=0 ./src/run_all_paths.sh
 ```
 
-`ROOT`, `RESAMPLES`, `WORKERS`, and `PC_COUNT` settings can also be edited.
+Set `RUN_NONRANDOM=0` or `RUN_REMOVE_POPULATION=0` to skip those pathway types.
+Edit `ROOT`, `RESAMPLES`, `PATHWAY_JOBS`, `WORKERS`, and `PC_COUNT` near the top
+of the script to tune the run.
 
 ## Report metrics
 
