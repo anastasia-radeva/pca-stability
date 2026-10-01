@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime
+import fcntl
 import json
 import logging
 import multiprocessing
@@ -54,6 +56,38 @@ def _write_aggregate_metrics(
     }
     aggregate_path.write_text(json.dumps(payload, indent=2) + "\n")
     return aggregate_path
+
+
+@contextmanager
+def _exclusive_file_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _write_aggregate_metrics_once(
+    scenario: str,
+    perturbation: str,
+    replicate_metrics: list[tuple[str, Path]],
+    metrics_root: Path,
+    timestamp: str,
+) -> Path:
+    aggregate_path = metrics_root / scenario / perturbation / timestamp / "aggregate_metrics.json"
+    with _exclusive_file_lock(aggregate_path.parent / ".aggregate_metrics.lock"):
+        if aggregate_path.exists():
+            LOGGER.info("Reusing existing aggregate metrics: %s", aggregate_path)
+            return aggregate_path
+        return _write_aggregate_metrics(
+            scenario,
+            perturbation,
+            replicate_metrics,
+            metrics_root,
+            timestamp,
+        )
 
 
 def _remove_perturbation_inputs(perturbed_dir: Path) -> None:
@@ -210,17 +244,28 @@ def _run_resample(
         write_tsv=args.write_tsv,
         variance_threshold=args.variance_threshold,
     )
-    LOGGER.info("[%s] Metrics: summarizing unperturbed baseline PCA", replicate_name)
-    unperturbed_metric = metrics_stage.summarise_single_result(
-        f"{args.scenario}/unperturbed/{args.timestamp}/{replicate_name}",
-        pca_root=data_root / "05_pca",
-        output_root=metric_root,
-        comparison_dir=unperturbed_pca,
-        tw_alpha=args.tw_alpha,
-        pc_count=args.pc_count,
-        write_tsv=args.write_tsv,
-        variance_threshold=args.variance_threshold,
-    )
+    if args.perturbation == "unperturbed":
+        unperturbed_metric = perturbed_metric
+    else:
+        baseline_metric_dir = (
+            metric_root / args.scenario / "unperturbed" / args.timestamp / replicate_name
+        )
+        with _exclusive_file_lock(baseline_metric_dir / ".metrics.lock"):
+            if (baseline_metric_dir / "metrics.json").exists():
+                LOGGER.info("[%s] Reusing existing unperturbed baseline metrics", replicate_name)
+                unperturbed_metric = baseline_metric_dir
+            else:
+                LOGGER.info("[%s] Metrics: summarizing unperturbed baseline PCA once", replicate_name)
+                unperturbed_metric = metrics_stage.summarise_single_result(
+                    f"{args.scenario}/unperturbed/{args.timestamp}/{replicate_name}",
+                    pca_root=data_root / "05_pca",
+                    output_root=metric_root,
+                    comparison_dir=unperturbed_pca,
+                    tw_alpha=args.tw_alpha,
+                    pc_count=args.pc_count,
+                    write_tsv=args.write_tsv,
+                    variance_threshold=args.variance_threshold,
+                )
     LOGGER.info(
         "[%s] Metrics complete (%.1fs)",
         replicate_name,
@@ -359,7 +404,8 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
 
     stage_started = time.perf_counter()
     LOGGER.info("[7/7] Aggregating per-resample metrics")
-    _write_aggregate_metrics(
+    perturbation_label = args.perturbation_label or args.perturbation
+    _write_aggregate_metrics_once(
         args.scenario,
         "unperturbed",
         unperturbed_metrics,
@@ -368,7 +414,7 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
     )
     _write_aggregate_metrics(
         args.scenario,
-        args.perturbation_label or args.perturbation,
+        perturbation_label,
         perturbed_metrics,
         data_root / "06_metrics",
         args.timestamp,

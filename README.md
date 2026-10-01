@@ -46,7 +46,9 @@ pass `--timestamp <timestamp>` to select an existing run.
 Unperturbed bootstrap  resamples in `03_resampled` are the baseline for their 
 corresponding perturbed resamples. 
 
-With multiple workers, progress is written to one shared log;
+Unperturbed PCA metrics are computed and stored once per resample and reused
+across perturbation pathways for the same timestamp. The baseline aggregate
+manifest is also created once.
 
 The perturbed `.geno`, `.snp`, `.ind`, and `.pops` inputs are required by
 `smartpca`, so they are created for PCA and removed after a successful PCA run
