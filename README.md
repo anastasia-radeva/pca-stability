@@ -48,6 +48,12 @@ corresponding perturbed resamples.
 
 With multiple workers, progress is written to one shared log;
 
+The perturbed `.geno`, `.snp`, `.ind`, and `.pops` inputs are required by
+`smartpca`, so they are created for PCA and removed after a successful PCA run
+to optimise storage.
+The perturbation's `removed.ind` is retained. A later `--pca-only` run
+reconstructs missing perturbation inputs from the saved bootstrap resample
+before rerunning PCA.
 
 ## Skip Data Simulation
 

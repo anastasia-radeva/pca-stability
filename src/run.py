@@ -56,6 +56,11 @@ def _write_aggregate_metrics(
     return aggregate_path
 
 
+def _remove_perturbation_inputs(perturbed_dir: Path) -> None:
+    for name in ("combined.geno", "combined.snp", "combined.ind", "combined.pops", "stage.txt"):
+        (perturbed_dir / name).unlink(missing_ok=True)
+
+
 def _run_resample(
     args: argparse.Namespace,
     resample_dir: Path,
@@ -109,8 +114,35 @@ def _run_resample(
                 / args.timestamp
                 / replicate_name
             )
-        if pca_only and not perturbed_dir.is_dir():
-            raise ValueError(f"Missing saved perturbed resample for PCA rerun: {perturbed_dir}")
+        if (
+            pca_only
+            and args.perturbation != "unperturbed"
+            and any(
+                not (perturbed_dir / name).is_file()
+                for name in ("combined.geno", "combined.snp", "combined.ind", "combined.pops")
+            )
+        ):
+            LOGGER.info(
+                "[%s] Recreating temporary perturbation inputs for PCA rerun",
+                replicate_name,
+            )
+            perturbed = perturb_stage.perturb_dataset(
+                args.scenario,
+                resampled_root=data_root / "03_resampled",
+                output_root=data_root / "04_perturbed",
+                baseline_pca_root=data_root / "05_pca",
+                perturbation=args.perturbation,
+                output_perturbation=perturbation_label,
+                keep_fractions=parse_keep_fractions(args.keep_fractions),
+                population=args.population,
+                removal_fraction=args.removal_fraction,
+                seed=args.seed + resample_index,
+                resample_name=replicate_name,
+                timestamp=args.timestamp,
+                dry_run=args.dry_run,
+            )
+            perturbed_dir = perturbed.dataset_dir
+            outputs.append(perturbed_dir)
     else:
         stage_started = time.perf_counter()
         LOGGER.info("[%s] Perturbation: applying %s", replicate_name, perturbation_label)
@@ -158,6 +190,12 @@ def _run_resample(
         time.perf_counter() - stage_started,
         perturbed_pca,
     )
+    if args.perturbation != "unperturbed" and not args.dry_run:
+        _remove_perturbation_inputs(perturbed_dir)
+        LOGGER.info(
+            "[%s] Removed temporary perturbation inputs; kept removed.ind",
+            replicate_name,
+        )
 
     metric_root = data_root / "06_metrics"
     stage_started = time.perf_counter()
