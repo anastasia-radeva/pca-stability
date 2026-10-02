@@ -136,7 +136,7 @@ def _run_resample(
         unperturbed_pca,
     )
 
-    if pca_only or args.perturbation == "unperturbed":
+    if args.prepare_baseline_only or pca_only or args.perturbation == "unperturbed":
         if args.perturbation == "unperturbed":
             perturbed_dir = resample_dir
         else:
@@ -205,19 +205,22 @@ def _run_resample(
         )
 
     stage_started = time.perf_counter()
-    LOGGER.info("[%s] PCA: fitting %s data", replicate_name, perturbation_label)
-    perturbed_pca = pca.run_pca_stage(
-        args.scenario,
-        pca_config_path=args.pca_config,
-        input_root=data_root / "04_perturbed",
-        output_root=data_root / "05_pca",
-        perturbation=perturbation_label,
-        input_dir=perturbed_dir,
-        timestamp=args.timestamp,
-        resample_name=replicate_name,
-        dry_run=args.dry_run,
-    )
-    outputs.append(perturbed_pca)
+    if args.prepare_baseline_only:
+        perturbed_pca = unperturbed_pca
+    else:
+        LOGGER.info("[%s] PCA: fitting %s data", replicate_name, perturbation_label)
+        perturbed_pca = pca.run_pca_stage(
+            args.scenario,
+            pca_config_path=args.pca_config,
+            input_root=data_root / "04_perturbed",
+            output_root=data_root / "05_pca",
+            perturbation=perturbation_label,
+            input_dir=perturbed_dir,
+            timestamp=args.timestamp,
+            resample_name=replicate_name,
+            dry_run=args.dry_run,
+        )
+        outputs.append(perturbed_pca)
     LOGGER.info(
         "[%s] Perturbed PCA complete (%.1fs): %s",
         replicate_name,
