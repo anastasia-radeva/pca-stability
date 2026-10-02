@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Keep PATHWAY_JOBS * WORKERS within the CPUs allocated by Slurm.
+# Keep PATHWAY_JOBS * WORKERS within the CPUs allocated.
 ROOT="data"
 RESAMPLES=100
-WORKERS=4
-PATHWAY_JOBS=4
+WORKERS=32
+PATHWAY_JOBS=1
 PC_COUNT=100
 RUN_TIMESTAMP="${RUN_TIMESTAMP:-}"
 RUN_RANDOM="${RUN_RANDOM:-1}"
