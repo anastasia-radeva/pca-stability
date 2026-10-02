@@ -136,7 +136,7 @@ def _run_resample(
         unperturbed_pca,
     )
 
-    if args.prepare_baseline_only or pca_only or args.perturbation == "unperturbed":
+    if pca_only or args.perturbation == "unperturbed":
         if args.perturbation == "unperturbed":
             perturbed_dir = resample_dir
         else:
@@ -205,7 +205,7 @@ def _run_resample(
         )
 
     stage_started = time.perf_counter()
-    if args.prepare_baseline_only:
+    if args.perturbation == "unperturbed":
         perturbed_pca = unperturbed_pca
     else:
         LOGGER.info("[%s] PCA: fitting %s data", replicate_name, perturbation_label)
