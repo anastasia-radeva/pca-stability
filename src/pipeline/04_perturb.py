@@ -302,6 +302,7 @@ def perturb_dataset(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if not dry_run:
+        (output_dir / "stage.txt").unlink(missing_ok=True)
         _write_geno_subset(geno_in, output_dir / "combined.geno", retained_positions)
         shutil.copyfile(snp_in, output_dir / "combined.snp")
         write_individual_records(retained_records, output_dir / "combined.ind")

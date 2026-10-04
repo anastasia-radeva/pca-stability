@@ -134,6 +134,7 @@ def _write_resampled_dataset_to_dir(
 
     selection_count = len(selected_source_positions)
     if not dry_run:
+        (output_dir / "stage.txt").unlink(missing_ok=True)
         _write_bootstrapped_geno(geno_in, output_dir / "combined.geno", selected_source_positions)
         shutil.copyfile(snp_in, output_dir / "combined.snp")
         write_individual_records(bootstrapped_records, output_dir / "combined.ind")
@@ -183,11 +184,14 @@ def write_resampled_dataset(
     seed: int = 1,
     dry_run: bool = False,
     timestamp: str | None = None,
+    resample_index: int = 1,
 ) -> ResampledDataset:
+    if resample_index < 1:
+        raise ValueError("resample_index must be at least 1.")
     output_dir = Path(output_root) / scenario
     if timestamp is not None:
         output_dir /= timestamp
-    output_dir /= "resample_0001"
+    output_dir /= f"resample_{resample_index:04d}"
     result = _write_resampled_dataset_to_dir(
         scenario,
         output_dir,

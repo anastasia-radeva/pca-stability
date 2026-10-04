@@ -9,8 +9,11 @@ import json
 import logging
 import multiprocessing
 from logging.handlers import QueueHandler, QueueListener
+import subprocess
 import time
 from pathlib import Path
+
+import numpy as np
 
 from pipeline import preprocess, pca, report, simulate
 from pipeline import resample as resample_stage
@@ -78,9 +81,8 @@ def _write_aggregate_metrics_once(
 ) -> Path:
     aggregate_path = metrics_root / scenario / perturbation / timestamp / "aggregate_metrics.json"
     with _exclusive_file_lock(aggregate_path.parent / ".aggregate_metrics.lock"):
-        if aggregate_path.exists():
-            LOGGER.info("Reusing existing aggregate metrics: %s", aggregate_path)
-            return aggregate_path
+        # A prior interrupted run may have written an aggregate for only a
+        # subset of resamples. Rebuild it from the healthy per-resample files.
         return _write_aggregate_metrics(
             scenario,
             perturbation,
@@ -95,6 +97,177 @@ def _remove_perturbation_inputs(perturbed_dir: Path) -> None:
         (perturbed_dir / name).unlink(missing_ok=True)
 
 
+def _resample_is_healthy(resample_dir: Path) -> bool:
+    required_files = (
+        "combined.geno",
+        "combined.snp",
+        "combined.ind",
+        "combined.pops",
+        "stage.txt",
+        "seed.txt",
+        "bootstrap_indices.txt",
+        "bootstrap_counts.txt",
+    )
+    return all(
+        (resample_dir / name).is_file() and (resample_dir / name).stat().st_size > 0
+        for name in required_files
+    ) and (resample_dir / "stage.txt").read_text().strip() == "03_resampled"
+
+
+def _line_count(path: Path) -> int:
+    with path.open() as handle:
+        return sum(1 for line in handle if line.strip())
+
+
+def _pca_is_healthy(
+    pca_dir: Path,
+    required_pc_count: int,
+    expected_sample_count: int | None = None,
+) -> bool:
+    evec_path = pca_dir / "combined.evec"
+    eval_path = pca_dir / "combined.eval"
+    log_path = pca_dir / "smartpca.log"
+    if not all(path.is_file() and path.stat().st_size > 0 for path in (evec_path, eval_path, log_path)):
+        return False
+    try:
+        eigenvalues, scores, sample_ids, _ = pca.load_evec_file(evec_path)
+        eval_values = np.loadtxt(eval_path, dtype=float, ndmin=1)
+    except (OSError, ValueError, IndexError):
+        return False
+    return (
+        eigenvalues.size >= required_pc_count
+        and scores.ndim == 2
+        and scores.shape[0] > 0
+        and (expected_sample_count is None or scores.shape[0] == expected_sample_count)
+        and scores.shape[1] >= required_pc_count
+        and len(sample_ids) == scores.shape[0]
+        and np.isfinite(eigenvalues).all()
+        and np.isfinite(scores).all()
+        and eval_values.size >= required_pc_count
+        and np.isfinite(eval_values).all()
+    )
+
+
+def _metrics_are_healthy(
+    metrics_path: Path,
+    *,
+    pc_count: int,
+    tw_alpha: float,
+    variance_threshold: float,
+    has_comparison: bool,
+) -> bool:
+    if not metrics_path.is_file() or metrics_path.stat().st_size == 0:
+        return False
+    try:
+        metrics = json.loads(metrics_path.read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(metrics, dict):
+        return False
+    parameters = metrics.get("parameters", {})
+    comparison_metrics = metrics.get("comparison_metrics", {})
+    single_result_metrics = metrics.get("single_result_metrics")
+    required_metric_names = {
+        "eigenvalues",
+        "popdifference",
+        "population_centroids",
+        "centroid_distances",
+        "explained_variance",
+        "population_projection",
+        "projected_sample_distances",
+    }
+    return (
+        isinstance(single_result_metrics, dict)
+        and required_metric_names.issubset(single_result_metrics)
+        and isinstance(parameters, dict)
+        and parameters.get("pc_count") == pc_count
+        and parameters.get("tw_alpha") == tw_alpha
+        and parameters.get("variance_threshold") == variance_threshold
+        and (
+            not has_comparison
+            or (
+                isinstance(comparison_metrics, dict)
+                and isinstance(comparison_metrics.get("principal_angles"), dict)
+            )
+        )
+    )
+
+
+def _run_pca_with_retry(
+    scenario: str,
+    *,
+    pca_config_path: str | Path,
+    input_root: Path,
+    output_root: Path,
+    perturbation: str,
+    input_dir: Path,
+    timestamp: str,
+    resample_name: str,
+    required_pc_count: int,
+    expected_sample_count: int | None,
+    dry_run: bool,
+) -> Path:
+    if dry_run:
+        return pca.run_pca_stage(
+            scenario,
+            pca_config_path=pca_config_path,
+            input_root=input_root,
+            output_root=output_root,
+            perturbation=perturbation,
+            input_dir=input_dir,
+            timestamp=timestamp,
+            resample_name=resample_name,
+            dry_run=True,
+        )
+    pca_dir = output_root / scenario / perturbation / timestamp / resample_name
+    last_error: Exception | None = None
+    for attempt in (1, 2):
+        (pca_dir / "combined.evec").unlink(missing_ok=True)
+        (pca_dir / "combined.eval").unlink(missing_ok=True)
+        try:
+            result_dir = pca.run_pca_stage(
+                scenario,
+                pca_config_path=pca_config_path,
+                input_root=input_root,
+                output_root=output_root,
+                perturbation=perturbation,
+                input_dir=input_dir,
+                timestamp=timestamp,
+                resample_name=resample_name,
+                dry_run=dry_run,
+            )
+            if _pca_is_healthy(result_dir, required_pc_count, expected_sample_count):
+                return result_dir
+            last_error = ValueError(f"PCA outputs are incomplete or unreadable in {result_dir}.")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            last_error = exc
+        if attempt == 1:
+            LOGGER.warning(
+                "[%s] PCA attempt failed validation; retrying once: %s",
+                resample_name,
+                last_error,
+            )
+        else:
+            raise RuntimeError(
+                f"PCA failed or produced unhealthy outputs twice for {resample_name}: {last_error}"
+            ) from last_error
+    raise AssertionError("PCA retry loop exited unexpectedly.")
+
+
+def _perturbation_inputs_are_healthy(perturbed_dir: Path) -> bool:
+    required_files = (
+        "combined.geno",
+        "combined.snp",
+        "combined.ind",
+        "combined.pops",
+        "stage.txt",
+    )
+    return all(
+        (perturbed_dir / name).is_file() and (perturbed_dir / name).stat().st_size > 0
+        for name in required_files
+    ) and (perturbed_dir / "stage.txt").read_text().strip() == "04_perturbed"
+
+
 def _run_resample(
     args: argparse.Namespace,
     resample_dir: Path,
@@ -107,15 +280,21 @@ def _run_resample(
     data_root = Path(args.data_root)
     replicate_name = resample_dir.name
     perturbation_label = args.perturbation_label or args.perturbation
+    required_pc_count = max(2, args.pc_count)
+    resume_existing = args.reuse_inputs and not args.dry_run
     outputs: list[Path] = []
 
-    stage_started = time.perf_counter()
-    LOGGER.info("[%s] PCA: fitting baseline on unperturbed data", replicate_name)
+    expected_baseline_samples = _line_count(resample_dir / "combined.ind")
     unperturbed_pca = (
         data_root / "05_pca" / args.scenario / "unperturbed" / args.timestamp / replicate_name
     )
-    if not args.reuse_inputs or not (unperturbed_pca / "combined.evec").exists():
-        unperturbed_pca = pca.run_pca_stage(
+    baseline_pca_recomputed = not (
+        resume_existing
+        and _pca_is_healthy(unperturbed_pca, required_pc_count, expected_baseline_samples)
+    )
+    if baseline_pca_recomputed:
+        LOGGER.info("[%s] PCA: fitting/recovering baseline on unperturbed data", replicate_name)
+        unperturbed_pca = _run_pca_with_retry(
             args.scenario,
             pca_config_path=args.pca_config,
             input_root=data_root / "03_resampled",
@@ -124,137 +303,164 @@ def _run_resample(
             input_dir=resample_dir,
             timestamp=args.timestamp,
             resample_name=replicate_name,
+            required_pc_count=required_pc_count,
+            expected_sample_count=expected_baseline_samples,
             dry_run=args.dry_run,
         )
         outputs.append(unperturbed_pca)
     else:
-        LOGGER.info("%s: reusing baseline PCA", replicate_name)
-    LOGGER.info(
-        "[%s] Baseline PCA ready (%.1fs): %s",
-        replicate_name,
-        time.perf_counter() - stage_started,
-        unperturbed_pca,
-    )
+        LOGGER.info("[%s] Reusing healthy baseline PCA: %s", replicate_name, unperturbed_pca)
 
-    if pca_only or args.perturbation == "unperturbed":
-        if args.perturbation == "unperturbed":
-            perturbed_dir = resample_dir
+    perturbed_pca = unperturbed_pca
+    perturbed_pca_recomputed = False
+    if args.perturbation != "unperturbed":
+        perturbed_pca = (
+            data_root / "05_pca" / args.scenario / perturbation_label / args.timestamp / replicate_name
+        )
+        perturbed_metric_path = (
+            data_root / "06_metrics" / args.scenario / perturbation_label
+            / args.timestamp / replicate_name / "metrics.json"
+        )
+        perturbed_dir = (
+            data_root / "04_perturbed" / args.scenario / perturbation_label
+            / args.timestamp / replicate_name
+        )
+        if _perturbation_inputs_are_healthy(perturbed_dir):
+            expected_perturbed_samples = _line_count(perturbed_dir / "combined.ind")
         else:
-            perturbed_dir = (
-                data_root
-                / "04_perturbed"
-                / args.scenario
-                / perturbation_label
-                / args.timestamp
-                / replicate_name
+            removed_path = perturbed_dir / "removed.ind"
+            expected_perturbed_samples = (
+                expected_baseline_samples - _line_count(removed_path)
+                if removed_path.is_file()
+                else None
             )
-        if (
-            pca_only
-            and args.perturbation != "unperturbed"
-            and any(
-                not (perturbed_dir / name).is_file()
-                for name in ("combined.geno", "combined.snp", "combined.ind", "combined.pops")
-            )
-        ):
-            LOGGER.info(
-                "[%s] Recreating temporary perturbation inputs for PCA rerun",
-                replicate_name,
-            )
-            perturbed = perturb_stage.perturb_dataset(
-                args.scenario,
-                resampled_root=data_root / "03_resampled",
-                output_root=data_root / "04_perturbed",
-                baseline_pca_root=data_root / "05_pca",
-                perturbation=args.perturbation,
-                output_perturbation=perturbation_label,
-                keep_fractions=parse_keep_fractions(args.keep_fractions),
-                population=args.population,
-                removal_fraction=args.removal_fraction,
-                seed=args.seed + resample_index,
-                resample_name=replicate_name,
-                timestamp=args.timestamp,
-                dry_run=args.dry_run,
-            )
-            perturbed_dir = perturbed.dataset_dir
-            outputs.append(perturbed_dir)
-    else:
-        stage_started = time.perf_counter()
-        LOGGER.info("[%s] Perturbation: applying %s", replicate_name, perturbation_label)
-        perturbed = perturb_stage.perturb_dataset(
-            args.scenario,
-            resampled_root=data_root / "03_resampled",
-            output_root=data_root / "04_perturbed",
-            baseline_pca_root=data_root / "05_pca",
-            perturbation=args.perturbation,
-            output_perturbation=perturbation_label,
-            keep_fractions=parse_keep_fractions(args.keep_fractions),
-            population=args.population,
-            removal_fraction=args.removal_fraction,
-            seed=args.seed + resample_index,
-            resample_name=replicate_name,
-            timestamp=args.timestamp,
-            dry_run=args.dry_run,
+        perturbed_pca_healthy = _pca_is_healthy(
+            perturbed_pca,
+            required_pc_count,
+            expected_perturbed_samples,
         )
-        perturbed_dir = perturbed.dataset_dir
-        outputs.append(perturbed_dir)
-        LOGGER.info(
-            "[%s] Perturbation complete (%.1fs): %s",
-            replicate_name,
-            time.perf_counter() - stage_started,
-            perturbed_dir,
+        metrics_healthy = _metrics_are_healthy(
+            perturbed_metric_path,
+            pc_count=args.pc_count,
+            tw_alpha=args.tw_alpha,
+            variance_threshold=args.variance_threshold,
+            has_comparison=True,
         )
 
-    stage_started = time.perf_counter()
-    if args.perturbation == "unperturbed":
-        perturbed_pca = unperturbed_pca
-    else:
-        LOGGER.info("[%s] PCA: fitting %s data", replicate_name, perturbation_label)
-        perturbed_pca = pca.run_pca_stage(
-            args.scenario,
-            pca_config_path=args.pca_config,
-            input_root=data_root / "04_perturbed",
-            output_root=data_root / "05_pca",
-            perturbation=perturbation_label,
-            input_dir=perturbed_dir,
-            timestamp=args.timestamp,
-            resample_name=replicate_name,
-            dry_run=args.dry_run,
-        )
-        outputs.append(perturbed_pca)
-    LOGGER.info(
-        "[%s] Perturbed PCA complete (%.1fs): %s",
-        replicate_name,
-        time.perf_counter() - stage_started,
-        perturbed_pca,
-    )
-    if args.perturbation != "unperturbed" and not args.dry_run:
-        _remove_perturbation_inputs(perturbed_dir)
-        LOGGER.info(
-            "[%s] Removed temporary perturbation inputs; kept removed.ind",
-            replicate_name,
-        )
+        if resume_existing and perturbed_pca_healthy and metrics_healthy and not pca_only:
+            LOGGER.info("[%s] Reusing healthy perturbation PCA and metrics", replicate_name)
+            _remove_perturbation_inputs(
+                data_root / "04_perturbed" / args.scenario / perturbation_label
+                / args.timestamp / replicate_name
+            )
+        else:
+            if not perturbed_pca_healthy or pca_only:
+                if not (
+                    (resume_existing or pca_only)
+                    and _perturbation_inputs_are_healthy(perturbed_dir)
+                ):
+                    LOGGER.info("[%s] Creating/recreating %s perturbation inputs", replicate_name, perturbation_label)
+                    perturbed = perturb_stage.perturb_dataset(
+                        args.scenario,
+                        resampled_root=data_root / "03_resampled",
+                        output_root=data_root / "04_perturbed",
+                        baseline_pca_root=data_root / "05_pca",
+                        perturbation=args.perturbation,
+                        output_perturbation=perturbation_label,
+                        keep_fractions=parse_keep_fractions(args.keep_fractions),
+                        population=args.population,
+                        removal_fraction=args.removal_fraction,
+                        seed=args.seed + resample_index,
+                        resample_name=replicate_name,
+                        timestamp=args.timestamp,
+                        dry_run=args.dry_run,
+                    )
+                    perturbed_dir = perturbed.dataset_dir
+                    outputs.append(perturbed_dir)
+                else:
+                    LOGGER.info("[%s] Reusing saved perturbation inputs", replicate_name)
+
+                LOGGER.info("[%s] PCA: fitting/recovering %s", replicate_name, perturbation_label)
+                perturbed_pca = _run_pca_with_retry(
+                    args.scenario,
+                    pca_config_path=args.pca_config,
+                    input_root=data_root / "04_perturbed",
+                    output_root=data_root / "05_pca",
+                    perturbation=perturbation_label,
+                    input_dir=perturbed_dir,
+                    timestamp=args.timestamp,
+                    resample_name=replicate_name,
+                    required_pc_count=required_pc_count,
+                    expected_sample_count=_line_count(perturbed_dir / "combined.ind"),
+                    dry_run=args.dry_run,
+                )
+                outputs.append(perturbed_pca)
+                perturbed_pca_recomputed = True
+                if not args.dry_run:
+                    _remove_perturbation_inputs(perturbed_dir)
+                    LOGGER.info(
+                        "[%s] Removed temporary perturbation inputs; kept removed.ind",
+                        replicate_name,
+                    )
+            else:
+                LOGGER.info("[%s] Reusing healthy perturbation PCA; metrics need (re)computation", replicate_name)
+                _remove_perturbation_inputs(
+                    data_root / "04_perturbed" / args.scenario / perturbation_label
+                    / args.timestamp / replicate_name
+                )
 
     metric_root = data_root / "06_metrics"
-    stage_started = time.perf_counter()
-    LOGGER.info("[%s] Metrics: summarizing perturbed PCA", replicate_name)
-    perturbed_metric = metrics_stage.summarise_single_result(
-        f"{args.scenario}/{perturbation_label}/{args.timestamp}/{replicate_name}",
-        pca_root=data_root / "05_pca",
-        output_root=metric_root,
-        comparison_dir=unperturbed_pca,
-        tw_alpha=args.tw_alpha,
-        pc_count=args.pc_count,
-        write_tsv=args.write_tsv,
-        variance_threshold=args.variance_threshold,
+    perturbed_metric_path = (
+        metric_root / args.scenario / perturbation_label / args.timestamp
+        / replicate_name / "metrics.json"
     )
+    if (
+        resume_existing
+        and not pca_only
+        and not baseline_pca_recomputed
+        and not perturbed_pca_recomputed
+        and _metrics_are_healthy(
+            perturbed_metric_path,
+            pc_count=args.pc_count,
+            tw_alpha=args.tw_alpha,
+            variance_threshold=args.variance_threshold,
+            has_comparison=args.perturbation != "unperturbed",
+        )
+    ):
+        perturbed_metric = perturbed_metric_path.parent
+        LOGGER.info("[%s] Reusing healthy metrics: %s", replicate_name, perturbed_metric)
+    else:
+        LOGGER.info("[%s] Metrics: summarizing %s PCA", replicate_name, perturbation_label)
+        perturbed_metric = metrics_stage.summarise_single_result(
+            f"{args.scenario}/{perturbation_label}/{args.timestamp}/{replicate_name}",
+            pca_root=data_root / "05_pca",
+            output_root=metric_root,
+            comparison_dir=unperturbed_pca,
+            tw_alpha=args.tw_alpha,
+            pc_count=args.pc_count,
+            write_tsv=args.write_tsv,
+            variance_threshold=args.variance_threshold,
+        )
+
     if args.perturbation == "unperturbed":
+        perturbed_pca = unperturbed_pca
         unperturbed_metric = perturbed_metric
     else:
         baseline_metric_dir = (
             metric_root / args.scenario / "unperturbed" / args.timestamp / replicate_name
         )
         with _exclusive_file_lock(baseline_metric_dir / ".metrics.lock"):
-            if (baseline_metric_dir / "metrics.json").exists():
+            baseline_metrics_path = baseline_metric_dir / "metrics.json"
+            if (
+                not baseline_pca_recomputed
+                and _metrics_are_healthy(
+                    baseline_metrics_path,
+                    pc_count=args.pc_count,
+                    tw_alpha=args.tw_alpha,
+                    variance_threshold=args.variance_threshold,
+                    has_comparison=True,
+                )
+            ):
                 LOGGER.info("[%s] Reusing existing unperturbed baseline metrics", replicate_name)
                 unperturbed_metric = baseline_metric_dir
             else:
@@ -270,9 +476,8 @@ def _run_resample(
                     variance_threshold=args.variance_threshold,
                 )
     LOGGER.info(
-        "[%s] Metrics complete (%.1fs)",
+        "[%s] Metrics ready",
         replicate_name,
-        time.perf_counter() - stage_started,
     )
     return (
         outputs,
@@ -313,12 +518,29 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
         LOGGER.info("Using %d saved resamples", len(resample_dirs))
     elif args.reuse_inputs:
         resample_root = data_root / "03_resampled" / args.scenario / args.timestamp
-        resample_dirs = sorted(
-            path for path in resample_root.glob("resample_*") if path.is_dir()
-        )
-        if not resample_dirs:
+        if not resample_root.is_dir():
             raise ValueError(f"No saved resamples found for timestamp '{args.timestamp}': {resample_root}")
-        LOGGER.info("Reusing %d saved resamples from %s", len(resample_dirs), resample_root)
+        resample_dirs = []
+        for index in range(1, args.resample_count + 1):
+            resample_dir = resample_root / f"resample_{index:04d}"
+            if not _resample_is_healthy(resample_dir):
+                LOGGER.warning(
+                    "%s is missing or incomplete; recreating it from the saved preprocessed dataset",
+                    resample_dir,
+                )
+                result = resample_stage.write_resampled_dataset(
+                    args.scenario,
+                    preprocessed_root=data_root / "02_preprocessed",
+                    output_root=data_root / "03_resampled",
+                    seed=args.seed + index - 1,
+                    timestamp=args.timestamp,
+                    resample_index=index,
+                )
+                if not _resample_is_healthy(result.dataset_dir):
+                    raise ValueError(f"Recreated resample is still incomplete: {result.dataset_dir}")
+                outputs.append(result.dataset_dir)
+            resample_dirs.append(resample_dir)
+        LOGGER.info("Reusing %d healthy resamples from %s", len(resample_dirs), resample_root)
     else:
         LOGGER.info("[1/7] Simulating scenario")
         outputs.append(
@@ -489,7 +711,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--reuse-inputs",
         action="store_true",
-        help="Reuse simulation, preprocessing, resamples, and existing baseline PCA from --timestamp.",
+        help="Resume --timestamp: reuse healthy saved inputs, PCA outputs, and metrics; repair incomplete resamples/PCA outputs.",
     )
     add_logging_arguments(parser)
     return parser

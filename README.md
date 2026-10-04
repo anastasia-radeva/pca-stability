@@ -113,11 +113,16 @@ RUN_TIMESTAMP=<timestamp> RUN_RANDOM=0 ./src/run_all_paths.sh
 ```
 
 Set `RUN_NONRANDOM=0` or `RUN_REMOVE_POPULATION=0` to skip those pathway types.
+When the timestamp's resamples already exist, the sweep resumes by validating
+each resample, baseline/perturbation PCA, and per-resample metrics. Healthy
+outputs are reused; incomplete resample inputs are regenerated, and a missing
+or unreadable PCA is rerun once. For a partially completed pathway, leave that
+pathway enabled so it can fill in missing resamples. Direct calls to `src/run.py`
+need `--reuse-inputs --timestamp <timestamp>` for the same resume behavior.
 The run settings can be overridden with environment variables:
 
 ```bash
-DATA_ROOT=/hits/fast/cme/radevaaa/pca-stability/data \
-RESAMPLES=100 WORKERS=8 PATHWAY_JOBS=2 PC_COUNT=100 \
+export RESAMPLES=100 WORKERS=8 PATHWAY_JOBS=2 PC_COUNT=100 \
 ./src/run_all_paths.sh
 ```
 
