@@ -102,9 +102,9 @@ preprocessing, resampling, and baseline PCA are shared across pathways.
 The script completes the first enabled pathway synchronously to create or
 verify shared inputs and baseline results. It then runs up to `PATHWAY_JOBS`
 pathways concurrently; each pathway uses `WORKERS` resample workers. The
-defaults (`PATHWAY_JOBS=4`, `WORKERS=4`) allow up to 16 worker processes at
+defaults (`PATHWAY_JOBS=1`, `WORKERS=32`) allow up to 32 worker processes at
 once. Keep their product within the CPUs allocated to your job. Each
-pathway has its own log in `data/logs/`.
+pathway has its own log in `<DATA_ROOT>/logs/` (default `data/logs/`).
 
 To resume a saved run and skip random pathways:
 
@@ -113,8 +113,17 @@ RUN_TIMESTAMP=<timestamp> RUN_RANDOM=0 ./src/run_all_paths.sh
 ```
 
 Set `RUN_NONRANDOM=0` or `RUN_REMOVE_POPULATION=0` to skip those pathway types.
-Edit `ROOT`, `RESAMPLES`, `PATHWAY_JOBS`, `WORKERS`, and `PC_COUNT` near the top
-of the script to tune the run.
+The run settings can be overridden with environment variables:
+
+```bash
+DATA_ROOT=/hits/fast/cme/radevaaa/pca-stability/data \
+RESAMPLES=100 WORKERS=8 PATHWAY_JOBS=2 PC_COUNT=100 \
+./src/run_all_paths.sh
+```
+
+`DATA_ROOT` defaults to `data`; `RESAMPLES`, `WORKERS`, `PATHWAY_JOBS`, and
+`PC_COUNT` default to `100`, `32`, `1`, and `100`, respectively. Keep
+`WORKERS * PATHWAY_JOBS` within the CPUs allocated to your job.
 
 ## Report metrics
 

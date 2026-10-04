@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # Keep PATHWAY_JOBS * WORKERS within the CPUs allocated.
-ROOT="data"
-RESAMPLES=100
-WORKERS=32
-PATHWAY_JOBS=1
-PC_COUNT=100
+ROOT="${DATA_ROOT:-${ROOT:-data}}"
+RESAMPLES="${RESAMPLES:-100}"
+WORKERS="${WORKERS:-32}"
+PATHWAY_JOBS="${PATHWAY_JOBS:-1}"
+PC_COUNT="${PC_COUNT:-100}"
 RUN_TIMESTAMP="${RUN_TIMESTAMP:-}"
 RUN_RANDOM="${RUN_RANDOM:-1}"
 RUN_NONRANDOM="${RUN_NONRANDOM:-1}"
@@ -162,6 +162,14 @@ if (( PATHWAY_JOBS < 1 )); then
 fi
 if (( WORKERS < 1 )); then
     echo "WORKERS must be at least 1." >&2
+    exit 1
+fi
+if (( RESAMPLES < 1 )); then
+    echo "RESAMPLES must be at least 1." >&2
+    exit 1
+fi
+if (( PC_COUNT < 1 )); then
+    echo "PC_COUNT must be at least 1." >&2
     exit 1
 fi
 
