@@ -306,7 +306,12 @@ def perturb_dataset(
         _write_geno_subset(geno_in, output_dir / "combined.geno", retained_positions)
         shutil.copyfile(snp_in, output_dir / "combined.snp")
         write_individual_records(retained_records, output_dir / "combined.ind")
-        write_population_file(sorted({split_projected_population(record.population)[0] for record in retained_records}), output_dir / "combined.pops")
+        fit_populations = {
+            split_projected_population(record.population)[0]
+            for record in retained_records
+            if not split_projected_population(record.population)[1]
+        }
+        write_population_file(sorted(fit_populations), output_dir / "combined.pops")
         (output_dir / "stage.txt").write_text("04_perturbed\n")
         if removed_records:
             (output_dir / "removed.ind").write_text(
