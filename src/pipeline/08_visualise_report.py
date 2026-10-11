@@ -1,0 +1,521 @@
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
+try:
+    from .common import LOGGER, add_logging_arguments, configure_stage_logging
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from pipeline.common import LOGGER, add_logging_arguments, configure_stage_logging
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_REPORT_ROOT = PROJECT_ROOT / "data" / "07_report"
+DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "data" / "08_visualise_report"
+DEFAULT_SCENARIO = "OutOfAfrica_3G09_chr22"
+PERTURBATION_PATTERN = re.compile(r"^(random|nonrandom)_(.+)_(\d+(?:\.\d+)?)$")
+REMOVAL_PATTERN = re.compile(r"^remove_population_(.+)$")
+PERTURBATION_KINDS = ("nonrandom", "random")
+MATCHA_GREEN = "#74A12E"
+MATCHA_GREEN_LIGHT = "#84966A"
+METRIC_PLOTS = {
+    "PCs to explain variance threshold": ("PCs for 80% variance", "pcs-to-80pct-variance"),
+    "Smallest principal angle": ("Smallest PC-space angle (radians)", "angle-smallest"),
+    "Average principal angle": ("Average PC-space angle (radians)", "angle-average"),
+    "Largest principal angle": ("Largest PC-space angle (radians)", "angle-largest"),
+    "Distance of projection to pop centroids": (
+        "Mean centroid separation in PC space",
+        "centroid-distance",
+    ),
+    "Pairwise population difference scores": (
+        "{feature} population difference score",
+        "population-difference",
+    ),
+    "Projected-sample Mahalanobis distance (PC1-PC2)": (
+        "{feature} projections:\n Mahalanobis distance to {feature} centroid",
+        "projected-mahalanobis",
+    ),
+    "Projection source-population accuracy (PC1-PC2)": (
+        "{feature} projections:\n Source-population assignment accuracy",
+        "assignment-accuracy",
+    ),
+    "Projection Mahalanobis distance margin (PC1-PC2)": (
+        "{feature} projections:\n Distance to {feature} centroid – Distance to assigned centroid",
+        "mahalanobis-margin",
+    ),
+    "Cumulative explained variance by first 10 PCs": (
+        "Variance explained by first 10 PCs",
+        "cumulative-variance-pc1-10",
+    ),
+}
+plt.rcParams.update(
+    {
+        "font.family": "serif",
+        "font.serif": ["Palatino", "Palatino Linotype", "Book Antiqua", "DejaVu Serif"],
+        "font.size": 12,
+        "axes.labelsize": 14,
+        "axes.titlesize": 16,
+        "xtick.labelsize": 12,
+        "ytick.labelsize": 12,
+        "legend.fontsize": 11,
+        "legend.title_fontsize": 11,
+    }
+)
+SUMMARY_COLUMNS = (
+    "scenario",
+    "baseline",
+    "metric",
+    "feature",
+    "kind",
+    "n_resamples",
+    "mean",
+    "sd",
+    "median",
+    "q025",
+    "q975",
+    "paired_n",
+    "mean_difference_vs_baseline",
+    "wilcoxon_statistic",
+    "p_value",
+)
+TEST_COLUMNS = ("metric", "p_value", "feature")
+
+
+@dataclass(frozen=True)
+class ReportInput:
+    label: str
+    perturbation: str
+    population: str
+    fraction: float
+    summary_path: Path
+    test_path: Path
+
+
+def discover_report_paths(
+    scenario_root: str | Path,
+    timestamp: str,
+) -> tuple[list[str], list[ReportInput]]:
+    """Find reports for each perturbation at the requested timestamp."""
+
+    scenario_root = Path(scenario_root)
+    if not scenario_root.is_dir():
+        raise FileNotFoundError(f"Stage 07 report directory does not exist: {scenario_root}")
+
+    populations: set[str] = set()
+    reports: list[ReportInput] = []
+    for label_dir in sorted(path for path in scenario_root.iterdir() if path.is_dir()):
+        match = PERTURBATION_PATTERN.fullmatch(label_dir.name)
+        removal_match = REMOVAL_PATTERN.fullmatch(label_dir.name)
+        if match:
+            kind, population, fraction_text = match.groups()
+            fraction = float(fraction_text)
+            if not 0 < fraction < 1:
+                LOGGER.warning("Ignoring perturbation fraction outside (0, 1): %s", label_dir.name)
+                continue
+        elif removal_match:
+            population = removal_match.group(1)
+            kind = "remove_population"
+            fraction = 1.0
+        else:
+            continue
+
+        metric_summary_path = label_dir / timestamp / "metric_summary.tsv"
+        if not metric_summary_path.is_file():
+            continue
+        populations.add(population)
+        reports.append(
+            ReportInput(
+                label=label_dir.name,
+                perturbation=kind,
+                population=population,
+                fraction=fraction,
+                summary_path=metric_summary_path,
+                test_path=label_dir / timestamp / "baseline_comparison.tsv",
+            )
+        )
+
+    if not reports:
+        raise FileNotFoundError(
+            f"No stage 07 metric_summary.tsv files found for timestamp {timestamp!r} under {scenario_root}"
+        )
+    return sorted(populations), reports
+
+
+def load_report_summaries(
+    reports: list[ReportInput],
+) -> pd.DataFrame:
+    """Read metric summaries and attach their test results."""
+
+    frames: list[pd.DataFrame] = []
+    for report in reports:
+        frame = pd.read_csv(report.summary_path, sep="\t")
+        missing = set(SUMMARY_COLUMNS).difference(frame.columns)
+        if missing:
+            raise ValueError(
+                f"Stage 07 table {report.summary_path} is missing columns: {sorted(missing)}"
+            )
+        frame = frame.copy()
+        frame["feature"] = frame["feature"].fillna("all").astype(str)
+        frame["_copy_index"] = frame.groupby(["metric", "feature"], sort=False).cumcount()
+        frame["_condition"] = np.where(frame["_copy_index"] == 0, "baseline", "perturbed")
+        frame["label"] = report.label
+        frame["perturbation"] = report.perturbation
+        frame["population"] = report.population
+        frame["fraction"] = report.fraction
+        numeric_columns = (
+            "mean", "q025", "q975", "mean_difference_vs_baseline",
+            "p_value", "n_resamples", "paired_n",
+        )
+        for column in numeric_columns:
+            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+        if report.test_path.is_file():
+            tests = pd.read_csv(report.test_path, sep="\t")
+            missing_tests = set(TEST_COLUMNS).difference(tests.columns)
+            if missing_tests:
+                raise ValueError(
+                    f"Stage 07 test table {report.test_path} is missing columns: "
+                    f"{sorted(missing_tests)}"
+                )
+            tests["feature"] = tests["feature"].fillna("all").astype(str)
+            tests["p_value"] = pd.to_numeric(tests["p_value"], errors="coerce")
+            tests = tests[["metric", "feature", "p_value"]].drop_duplicates(
+                ["metric", "feature"]
+            )
+            frame = frame.merge(
+                tests,
+                on=["metric", "feature"],
+                how="left",
+                suffixes=("", "_test"),
+            )
+            frame["p_value"] = frame["p_value_test"].combine_first(frame["p_value"])
+            frame = frame.drop(columns=["p_value_test"])
+        frames.append(frame)
+    return pd.concat(frames, ignore_index=True)
+
+
+def build_plot_frame(frame: pd.DataFrame, populations: list[str]) -> pd.DataFrame:
+    """Add baseline values at x=0 and removal results at x=1 to each pathway."""
+
+    rows: list[pd.DataFrame] = []
+    baseline = frame[frame["_condition"] == "baseline"].drop_duplicates(
+        ["metric", "feature"], keep="first"
+    )
+    for population in populations:
+        population_reports = frame[frame["population"] == population]
+        for perturbation in PERTURBATION_KINDS:
+            treatments = population_reports[
+                (population_reports["perturbation"] == perturbation)
+                & (population_reports["_condition"] == "perturbed")
+            ].copy()
+            removals = population_reports[
+                (population_reports["perturbation"] == "remove_population")
+                & (population_reports["_condition"] == "perturbed")
+            ].copy()
+            removals["perturbation"] = perturbation
+            treatments = pd.concat([treatments, removals], ignore_index=True)
+            if treatments.empty:
+                continue
+            baseline_rows = baseline.copy()
+            baseline_rows["population"] = population
+            baseline_rows["perturbation"] = perturbation
+            baseline_rows["fraction"] = 0.0
+            baseline_rows["label"] = "unperturbed"
+            baseline_rows["_condition"] = "baseline"
+            rows.extend([baseline_rows, treatments])
+    if not rows:
+        return frame.iloc[0:0].copy()
+    combined = pd.concat(rows, ignore_index=True)
+    combined = combined[combined["population"].isin(populations)]
+    return _add_top_pc_cumulative_variance(combined)
+
+
+def _add_top_pc_cumulative_variance(frame: pd.DataFrame, pc_count: int = 10) -> pd.DataFrame:
+    explained = frame[frame["metric"] == "Explained variance ratios"].copy()
+    if explained.empty:
+        return frame
+    explained["pc_number"] = pd.to_numeric(explained["feature"], errors="coerce")
+    explained = explained[explained["pc_number"].between(1, pc_count)]
+    grouping = [
+        "population",
+        "perturbation",
+        "fraction",
+        "label",
+        "_condition",
+        "scenario",
+        "baseline",
+    ]
+    rows: list[dict[str, object]] = []
+    for keys, group in explained.groupby(grouping, dropna=False, sort=False):
+        values = dict(zip(grouping, keys, strict=True))
+        rows.append(
+            {
+                **values,
+                "metric": f"Cumulative explained variance by first {pc_count} PCs",
+                "feature": "all",
+                "kind": "derived",
+                "mean": float(group["mean"].sum()),
+                "q025": np.nan,
+                "q975": np.nan,
+                "p_value": np.nan,
+                "n_resamples": int(group["n_resamples"].min()),
+                "mean_difference_vs_baseline": np.nan,
+            }
+        )
+    return pd.concat([frame, pd.DataFrame(rows)], ignore_index=True)
+
+
+def _safe_name(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value)
+
+
+def _metric_label(metric: str, feature: str) -> str:
+    label = METRIC_PLOTS.get(metric, (metric, ""))[0]
+    if metric == "Pairwise population difference scores":
+        population_pair = "–".join(feature.split(" | "))
+        return f"{population_pair} population difference score"
+    return label.format(feature=feature)
+
+
+def _metric_filename(metric: str, feature: str) -> str:
+    short_name = METRIC_PLOTS.get(metric, (metric, _safe_name(metric)))[1]
+    return f"{short_name}_{_safe_name(feature)}.png"
+
+
+def _metric_scope(frame: pd.DataFrame) -> dict[str, str]:
+    scope: dict[str, str] = {}
+    for metric, subset in frame.groupby("metric", sort=False):
+        if metric == "Explained variance ratios":
+            continue
+        scope[str(metric)] = "feature" if (subset["feature"] != "all").any() else "global"
+    return scope
+
+
+def _shared_y_limits(frame: pd.DataFrame) -> dict[tuple[str, str], tuple[float, float]]:
+    """Return common metric/feature limits across every population and mode."""
+
+    limits: dict[tuple[str, str], tuple[float, float]] = {}
+    for (metric, feature), group in frame.groupby(["metric", "feature"], sort=False):
+        values = group[["mean", "q025", "q975"]].to_numpy(dtype=float).ravel()
+        values = values[np.isfinite(values)]
+        if values.size == 0:
+            continue
+        low, high = float(values.min()), float(values.max())
+        span = high - low
+        padding = span * 0.08 if span > 0 else max(abs(low) * 0.08, 0.08)
+        limits[(str(metric), str(feature))] = (low - padding, high + padding)
+    return limits
+
+
+def _plot_metric(
+    frame: pd.DataFrame,
+    *,
+    metric: str,
+    feature: str,
+    population: str,
+    perturbation: str,
+    y_limits: tuple[float, float] | None,
+    output_path: Path,
+) -> bool:
+    selected = frame[
+        (frame["metric"] == metric)
+        & (frame["feature"] == feature)
+        & (frame["population"] == population)
+        & (frame["perturbation"] == perturbation)
+    ].sort_values("fraction")
+    if selected.empty:
+        return False
+
+    fig, ax = plt.subplots(figsize=(9, 6), layout="constrained")
+    x_values = selected["fraction"].to_numpy(dtype=float)
+    means = selected["mean"].to_numpy(dtype=float)
+    lower = selected["q025"].to_numpy(dtype=float)
+    upper = selected["q975"].to_numpy(dtype=float)
+    ax.plot(
+        x_values,
+        means,
+        marker="o",
+        linewidth=2.5,
+        markersize=6,
+        color=MATCHA_GREEN,
+        markerfacecolor=MATCHA_GREEN,
+        label="Mean across resamples",
+    )
+    baseline_values = selected.loc[selected["fraction"] == 0, "mean"]
+    if not baseline_values.empty and np.isfinite(baseline_values.iloc[0]):
+        ax.axhline(
+            float(baseline_values.iloc[0]),
+            color="#666666",
+            linewidth=1.2,
+            linestyle=(0, (4, 3)),
+            label="Unperturbed baseline",
+            zorder=0,
+        )
+    if np.isfinite(lower).any() and np.isfinite(upper).any():
+        ax.fill_between(
+            x_values,
+            lower,
+            upper,
+            color=MATCHA_GREEN_LIGHT,
+            alpha=0.2,
+            label="2.5–97.5% resample interval",
+        )
+    has_test_results = False
+    for x, y, p_value in zip(x_values, means, selected["p_value"], strict=True):
+        if x == 0 or pd.isna(p_value):
+            continue
+        has_test_results = True
+        if p_value < 0.001:
+            marker = "***"
+        elif p_value < 0.01:
+            marker = "**"
+        elif p_value < 0.05:
+            marker = "*"
+        else:
+            marker = "ns"
+        ax.annotate(
+            marker,
+            (x, y),
+            xytext=(0, 8),
+            textcoords="offset points",
+            ha="center",
+            fontsize=11,
+        )
+    ax.set_xlim(-0.04, 1.04)
+    if y_limits is not None:
+        ax.set_ylim(*y_limits)
+    ticks = np.linspace(0, 1, 6)
+    ax.set_xticks(ticks, [f"{value:.1f}" for value in ticks])
+    ax.set_xlabel(f"Fraction of {population} removed", labelpad=10)
+    ax.set_ylabel(_metric_label(metric, feature), labelpad=12)
+    ax.set_title(f"{perturbation.capitalize()} perturbation of {population}", pad=14)
+    ax.grid(axis="y", color="#D8DDD2", linewidth=0.8)
+    ax.set_axisbelow(True)
+    ax.spines[["top", "right"]].set_visible(False)
+    legend_title = None
+    if has_test_results:
+        legend_title = "*p<.05, **p<.01, ***p<.001; ns: not significant"
+    ax.legend(
+        title=legend_title,
+        frameon=True,
+        framealpha=0.9,
+        edgecolor="#D8DDD2",
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, dpi=180, bbox_inches="tight", pad_inches=0.3)
+    plt.close(fig)
+    return True
+
+
+def build_visualisation_report(
+    *,
+    scenario: str = DEFAULT_SCENARIO,
+    timestamp: str,
+    report_root: str | Path = DEFAULT_REPORT_ROOT,
+    output_root: str | Path = DEFAULT_OUTPUT_ROOT,
+) -> Path:
+    """Create perturbation plots from stage-07 report tables."""
+
+    started = time.perf_counter()
+    scenario_root = Path(report_root) / scenario
+    populations, reports = discover_report_paths(scenario_root, timestamp)
+    summary = load_report_summaries(reports)
+    plot_frame = build_plot_frame(summary, populations)
+    y_limits = _shared_y_limits(plot_frame)
+
+    output_dir = Path(output_root) / scenario / timestamp
+    output_dir.mkdir(parents=True, exist_ok=True)
+    summary.to_csv(output_dir / "stage07_metric_summary.tsv", sep="\t", index=False)
+    plot_frame.to_csv(output_dir / "plot_data.tsv", sep="\t", index=False)
+
+    plots_written = 0
+    for metric, scope in _metric_scope(plot_frame).items():
+        metric_frame = plot_frame[plot_frame["metric"] == metric]
+        features = sorted(metric_frame["feature"].unique()) if scope == "feature" else ["all"]
+        for population in populations:
+            for feature in features:
+                for perturbation in PERTURBATION_KINDS:
+                    plot_dir = output_dir / population / perturbation
+                    if metric == "Cumulative explained variance by first 10 PCs":
+                        for pattern in (
+                            "Explained_variance_ratios_*.png",
+                            "Cumulative_explained_variance*.png",
+                        ):
+                            for obsolete_path in plot_dir.glob(pattern):
+                                obsolete_path.unlink()
+                    output_path = plot_dir / _metric_filename(metric, feature)
+                    previous_filename = f"{_safe_name(metric)}_{_safe_name(feature)}.png"
+                    previous_path = plot_dir / previous_filename
+                    if previous_path != output_path and previous_path.is_file():
+                        previous_path.unlink()
+                    plots_written += _plot_metric(
+                        plot_frame,
+                        metric=metric,
+                        feature=feature,
+                        population=population,
+                        perturbation=perturbation,
+                        y_limits=y_limits.get((metric, feature)),
+                        output_path=output_path,
+                    )
+
+    if plots_written == 0:
+        raise ValueError(
+            f"No plots could be generated from stage 07 reports under "
+            f"{scenario_root}/{timestamp}"
+        )
+    LOGGER.info("Wrote %d plots from stage 07 reports to %s", plots_written, output_dir)
+    LOGGER.info("Visualisation report complete in %.1fs", time.perf_counter() - started)
+    return output_dir
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Plot stage-07 PCA metric summaries across population perturbation levels."
+    )
+    parser.add_argument(
+        "--scenario",
+        default=DEFAULT_SCENARIO,
+        help="Scenario directory under the 07_report root.",
+    )
+    parser.add_argument("--timestamp", required=True, help="Pipeline timestamp to visualize.")
+    parser.add_argument(
+        "--report-root",
+        default=str(DEFAULT_REPORT_ROOT),
+        help="Root directory containing stage-07 reports.",
+    )
+    parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT))
+    add_logging_arguments(parser)
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    configure_stage_logging(
+        "08_visualise_report",
+        args.scenario,
+        args.output_root,
+        log_file=args.log_file,
+        no_color=args.no_color,
+    )
+    output_dir = build_visualisation_report(
+        scenario=args.scenario,
+        timestamp=args.timestamp,
+        report_root=args.report_root,
+        output_root=args.output_root,
+    )
+    print(output_dir)
+
+
+if __name__ == "__main__":
+    main()

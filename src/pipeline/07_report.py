@@ -70,10 +70,11 @@ METRIC_SPECS = (
     },
     {
         "name": "population_difference_scores",
-        "label": "Population difference scores",
-        "kind": "scalar",
+        "label": "Pairwise population difference scores",
+        "kind": "grouped_scalar",
         "source": "single_result_metrics.popdifference.records",
         "value_column": "chisq",
+        "group_column": ("pop1", "pop2"),
     },
     {
         "name": "projected_mahalanobis_distance",
@@ -227,7 +228,7 @@ def extract_scalar_frame(payload: dict, spec: dict) -> pd.DataFrame:
 
 
 def extract_grouped_scalar_frame(payload: dict, spec: dict) -> pd.DataFrame:
-    """Extract one population-level scalar summary per resample."""
+    """Extract one grouped scalar summary per resample."""
 
     rows: list[dict[str, object]] = []
     for replicate in payload.get("summary", {}).get("replicates", []):
@@ -243,14 +244,15 @@ def extract_grouped_scalar_frame(payload: dict, spec: dict) -> pd.DataFrame:
         frame = pd.DataFrame(source)
         group_column = spec["group_column"]
         value_column = spec["value_column"]
-        if frame.empty or group_column not in frame or value_column not in frame:
+        group_columns = group_column if isinstance(group_column, tuple) else (group_column,)
+        if frame.empty or any(column not in frame for column in group_columns) or value_column not in frame:
             continue
         frame[value_column] = pd.to_numeric(frame[value_column], errors="coerce")
-        frame = frame.dropna(subset=[value_column, group_column])
+        frame = frame.dropna(subset=[value_column, *group_columns])
         rows.extend(
             {
                 "replicate_name": replicate.get("replicate_name"),
-                "feature": str(row[group_column]),
+                "feature": " | ".join(sorted(str(row[column]) for column in group_columns)),
                 "value": float(row[value_column]),
             }
             for _, row in frame.iterrows()
