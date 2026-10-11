@@ -388,6 +388,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--config", default=str(DEFAULT_PCA_CONFIG_PATH), help="Path to the PCA YAML config")
     parser.add_argument("--input-root", default=str(DEFAULT_PERTURBED_ROOT), help="Root directory containing EIGENSTRAT inputs")
+    parser.add_argument(
+        "--input-dir",
+        help="Use this preprocessed dataset directory directly instead of resolving a perturbation.",
+    )
     parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT), help="Root directory for PCA outputs")
     parser.add_argument("--perturbation", default="unperturbed", help="Perturbation name under the scenario directory")
     parser.add_argument("--timestamp", help="Run timestamp for inputs and outputs")
@@ -430,6 +434,7 @@ def main() -> None:
             perturbation=args.perturbation,
             output_root=args.output_root,
             dry_run=args.dry_run,
+            input_dir=args.input_dir,
             timestamp=args.timestamp,
             resample_name=args.resample_name,
         )
