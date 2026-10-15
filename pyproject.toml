@@ -14,6 +14,7 @@ dependencies = [
     "scipy>=1.17.1",
     "stdpopsim>=0.3.0",
     "tskit",
+    "ipykernel>=7.4.0",
     # Also make sure to have the [smartpca package](git@github.com:DReichLab/EIG.git) installed and available in your Python environment.
 ]
 
