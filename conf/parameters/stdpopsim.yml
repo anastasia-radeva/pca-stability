@@ -8,6 +8,14 @@ OutOfAfrica_3G09_chr22:
     YRI: 150
     CEU: 150
     CHB: 150
+  sampling_times:
+    YRI: 0
+    CEU: 0
+    CHB: 0
+  population_colors:
+    YRI: "#1f77b4"
+    CEU: "#17becf"
+    CHB: "#bcbd22"
   seed: 1
 
 PapuansOutOfAfrica_10J19_chr22:
@@ -27,6 +35,28 @@ PapuansOutOfAfrica_10J19_chr22:
     Den2: 45
     Nea1: 45
     Ghost: 45
+  sampling_times:
+    YRI: 0
+    CEU: 0
+    CHB: 0
+    Papuan: 0
+    DenA: 2058
+    NeaA: 2612
+    Den1: 5000
+    Den2: 6000
+    Nea1: 2000
+    Ghost: 1900
+  population_colors:
+    YRI: "#1f77b4"
+    Ghost: "#e377c2"
+    CEU: "#17becf"
+    CHB: "#bcbd22"
+    Papuan: "#7f7f7f"
+    Nea1: "#8c564b"
+    NeaA: "#2ca02c"
+    Den2: "#d62728"
+    Den1: "#9467bd"
+    DenA: "#ff7f0e"
   seed: 1
 
 AncientEurope_4A21_chr22:
@@ -46,4 +76,26 @@ AncientEurope_4A21_chr22:
     YAM: 45
     NEO: 45
     Bronze: 45
+  sampling_times:
+    OOA: 1500
+    NE: 600
+    WA: 800
+    CHG: 300
+    ANA: 260
+    WHG: 250
+    EHG: 250
+    YAM: 160
+    NEO: 180
+    Bronze: 135
+  population_colors:
+    OOA: "#1f77b4"
+    NE: "#ff7f0e"
+    WA: "#2ca02c"
+    CHG: "#d62728"
+    ANA: "#9467bd"
+    WHG: "#8c564b"
+    EHG: "#e377c2"
+    YAM: "#bcbd22"
+    NEO: "#7f7f7f"
+    Bronze: "#17becf"
   seed: 1

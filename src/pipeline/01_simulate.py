@@ -7,6 +7,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import msprime
+import stdpopsim
 import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pipeline.common import LOGGER, add_logging_arguments, configure_stage_logging
@@ -100,6 +102,81 @@ def scenario_to_command(
     return command
 
 
+def build_sample_sets(scenario: dict) -> list[msprime.SampleSet]:
+    """Build population sample sets with configured or model-default ages."""
+
+    species = stdpopsim.get_species(str(scenario["species"]))
+    model = species.get_demographic_model(str(scenario["model"]))
+    individuals = scenario["individuals"]
+    sampling_times = scenario.get("sampling_times", {})
+    if not isinstance(sampling_times, dict):
+        raise ValueError("'sampling_times' must map population names to generations.")
+
+    populations = {population.name: population for population in model.populations}
+    unknown_populations = sorted(set(individuals) - set(populations))
+    unknown_sampling_times = sorted(set(sampling_times) - set(populations))
+    if unknown_populations:
+        raise ValueError(
+            f"Unknown populations for model '{model.id}': {', '.join(unknown_populations)}."
+        )
+    if unknown_sampling_times:
+        raise ValueError(
+            f"Sampling times name populations not in model '{model.id}': "
+            f"{', '.join(unknown_sampling_times)}."
+        )
+
+    sample_sets = []
+    for population_name, count in individuals.items():
+        population = populations[population_name]
+        sampling_time = sampling_times.get(
+            population_name,
+            population.default_sampling_time,
+        )
+        if isinstance(sampling_time, bool) or not isinstance(sampling_time, int) or sampling_time < 0:
+            raise ValueError(
+                f"Sampling time for '{population_name}' must be a non-negative integer "
+                "number of generations."
+            )
+        sample_sets.append(
+            msprime.SampleSet(
+                num_samples=int(count),
+                population=population.id,
+                time=sampling_time,
+                ploidy=species.ploidy,
+            )
+        )
+    return sample_sets
+
+
+def simulate_with_sampling_times(
+    scenario: dict,
+    output_path: str | Path,
+    *,
+    seed: int | None,
+    cache_dir: str | Path,
+) -> Path:
+    """Run stdpopsim directly so per-population sample ages can be supplied."""
+
+    stdpopsim.set_cache_dir(cache_dir)
+    species = stdpopsim.get_species(str(scenario["species"]))
+    model = species.get_demographic_model(str(scenario["model"]))
+    contig = species.get_contig(
+        str(scenario["contig"]).replace("chr", ""),
+        genetic_map=str(scenario["genetic_map"]),
+        mutation_rate=model.mutation_rate,
+        recombination_rate=model.recombination_rate,
+    )
+    tree_sequence = stdpopsim.get_engine(str(scenario["engine"])).simulate(
+        demographic_model=model,
+        contig=contig,
+        samples=build_sample_sets(scenario),
+        seed=seed,
+    )
+    output_path = Path(output_path)
+    tree_sequence.dump(output_path)
+    return output_path
+
+
 def resolve_seed(scenario: dict, cli_seed: int | None) -> int | None:
     """Use the CLI seed when provided, otherwise fall back to the scenario seed."""
 
@@ -127,25 +204,54 @@ def run_scenario(
     Path(cache_dir).mkdir(parents=True, exist_ok=True)
     resolved_seed = resolve_seed(scenario, seed)
 
-    command = scenario_to_command(
-        dictionary_name,
-        scenario,
-        output_dir,
-        seed=resolved_seed,
-        cache_dir=cache_dir,
-    )
-
-    # Keep a plain-text record of the exact command and parameters used.
-    (output_dir / "command.txt").write_text(" ".join(command) + "\n")
-    scenario_record = dict(scenario)
-    scenario_record["seed"] = resolved_seed
-
-    if not dry_run:
-        LOGGER.info("Running stdpopsim; output: %s", output_dir)
-        with (output_dir / "stdout.log").open("w") as stdout_handle, (
-            output_dir / "stderr.log"
-        ).open("w") as stderr_handle:
-            subprocess.run(command, check=True, stdout=stdout_handle, stderr=stderr_handle)
+    output_path = output_dir / "simulation.ts"
+    sampling_times = scenario.get("sampling_times")
+    if sampling_times is not None:
+        sample_sets = build_sample_sets(scenario)
+        model = stdpopsim.get_species(str(scenario["species"])).get_demographic_model(
+            str(scenario["model"])
+        )
+        population_names = {
+            population.id: population.name
+            for population in model.populations
+        }
+        sample_description = ", ".join(
+            f"{population_names[sample.population]}:{sample.num_samples}@{sample.time}"
+            for sample in sample_sets
+        )
+        (output_dir / "command.txt").write_text(
+            "stdpopsim Python API simulation\n"
+            f"species: {scenario['species']}\n"
+            f"model: {scenario['model']}\n"
+            f"engine: {scenario['engine']}\n"
+            f"contig: {scenario['contig']}\n"
+            f"genetic_map: {scenario['genetic_map']}\n"
+            f"seed: {resolved_seed}\n"
+            f"population samples (population:count@generations): {sample_description}\n"
+        )
+        if not dry_run:
+            LOGGER.info("Running stdpopsim with explicit sampling times; output: %s", output_dir)
+            simulate_with_sampling_times(
+                scenario,
+                output_path,
+                seed=resolved_seed,
+                cache_dir=cache_dir,
+            )
+    else:
+        command = scenario_to_command(
+            dictionary_name,
+            scenario,
+            output_dir,
+            seed=resolved_seed,
+            cache_dir=cache_dir,
+        )
+        (output_dir / "command.txt").write_text(" ".join(command) + "\n")
+        if not dry_run:
+            LOGGER.info("Running stdpopsim; output: %s", output_dir)
+            with (output_dir / "stdout.log").open("w") as stdout_handle, (
+                output_dir / "stderr.log"
+            ).open("w") as stderr_handle:
+                subprocess.run(command, check=True, stdout=stdout_handle, stderr=stderr_handle)
 
     LOGGER.info("Simulation stage complete in %.1fs: %s", time.perf_counter() - started, output_dir)
     return output_dir

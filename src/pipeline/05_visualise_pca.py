@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import yaml
 
 try:
     from .common import LOGGER, add_logging_arguments, configure_stage_logging
@@ -20,6 +21,7 @@ except ImportError:
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PCA_ROOT = PROJECT_ROOT / "data" / "05_pca"
 DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "data" / "05_visualise_pca"
+DEFAULT_SCENARIO_CONFIG = PROJECT_ROOT / "conf" / "parameters" / "stdpopsim.yml"
 
 os.environ.setdefault("MPLCONFIGDIR", str(PROJECT_ROOT / ".cache" / "matplotlib"))
 Path(os.environ["MPLCONFIGDIR"]).mkdir(parents=True, exist_ok=True)
@@ -87,11 +89,40 @@ def discover_evec_files(input_root: str | Path) -> list[Path]:
     return evec_files
 
 
+def load_population_colors(
+    scenario: str,
+    config_path: str | Path = DEFAULT_SCENARIO_CONFIG,
+) -> dict[str, str]:
+    """Read population colors from the scenario configuration."""
+
+    with Path(config_path).open() as handle:
+        config = yaml.safe_load(handle)
+    scenario_config = config.get(scenario, {}) if isinstance(config, dict) else {}
+    colors = scenario_config.get("population_colors", {}) if isinstance(scenario_config, dict) else {}
+    if not isinstance(colors, dict) or not all(
+        isinstance(population, str) and isinstance(color, str)
+        for population, color in colors.items()
+    ):
+        raise ValueError(f"Invalid population_colors mapping for scenario '{scenario}'.")
+    invalid_colors = [
+        population
+        for population, color in colors.items()
+        if not matplotlib.colors.is_color_like(color)
+    ]
+    if invalid_colors:
+        raise ValueError(
+            f"Invalid colors for populations in scenario '{scenario}': "
+            f"{', '.join(invalid_colors)}."
+        )
+    return colors
+
+
 def plot_single_pca(
     evec_path: str | Path,
     *,
     input_root: str | Path,
     output_root: str | Path,
+    population_colors: dict[str, str] | None = None,
 ) -> list[Path]:
     """Plot every pair among the first ten PCs for one PCA result."""
 
@@ -116,10 +147,13 @@ def plot_single_pca(
         for population in frame["population"].unique()
         if not str(population).endswith("_holdout")
     )
-    color_by_population = {
-        population: color
-        for population, color in zip(populations, cycle(POPULATION_COLORS))
-    }
+    configured_colors = population_colors or {}
+    fallback_colors = cycle(POPULATION_COLORS)
+    color_by_population = {}
+    for population in populations:
+        color_by_population[population] = configured_colors.get(population) or next(
+            fallback_colors
+        )
     holdout_mask = frame["population"].astype(str).str.endswith("_holdout")
     reference = frame.loc[~holdout_mask]
     projected = frame.loc[holdout_mask].copy()
@@ -266,11 +300,13 @@ def plot_pca_tree(
     evec_path: str | Path | None = None,
     timestamp: str | None = None,
     resample_name: str | None = None,
+    config_path: str | Path = DEFAULT_SCENARIO_CONFIG,
 ) -> list[Path]:
     """Plot selected smartpca outputs for one scenario."""
 
     scenario_root = Path(pca_root) / scenario
     output_scenario_root = Path(output_root) / scenario
+    population_colors = load_population_colors(scenario, config_path)
     evec_files = (
         [Path(evec_path)]
         if evec_path is not None
@@ -326,6 +362,7 @@ def plot_pca_tree(
                 evec_path,
                 input_root=scenario_root,
                 output_root=output_scenario_root,
+                population_colors=population_colors,
             )
         )
     LOGGER.info("Plotting complete in %.1fs", time.perf_counter() - started)
@@ -350,6 +387,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--output-root",
         default=str(DEFAULT_OUTPUT_ROOT),
         help="Directory where the PCA plot should be written",
+    )
+    parser.add_argument(
+        "--config",
+        default=str(DEFAULT_SCENARIO_CONFIG),
+        help="Scenario configuration containing population colors.",
     )
     parser.add_argument(
         "--evec",
@@ -389,6 +431,7 @@ def main() -> None:
         evec_path=args.evec,
         timestamp=args.timestamp,
         resample_name=args.resample_name,
+        config_path=args.config,
     )
     for output_path in output_paths:
         print(output_path)

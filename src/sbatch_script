@@ -1,0 +1,31 @@
+#!/bin/bash
+#SBATCH --job-name=pca-stability
+#SBATCH --output=output_%j.log
+#SBATCH --error=error_%j.log
+#SBATCH --nodes=4
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=20
+#SBATCH --mem=64G
+#SBATCH --time=72:00:00
+#SBATCH --partition=cascade.p
+#SBATCH --account=radevaaa
+#SBATCH --mail-user=anastasia.st.radeva@gmail.com
+#SBATCH --mail-type=ALL
+#SBATCH --exclusive
+
+# Four pathways can run concurrently, one per allocated node.
+
+export PROJECT="/hits/fast/cme/radevaaa/pca-stability"
+cd "$PROJECT"
+export SMARTPCA_EXECUTABLE="$PROJECT/software/eigensoft/bin/smartpca"
+
+export WORKERS="${WORKERS:-18}"
+export PATHWAY_JOBS="${PATHWAY_JOBS:-4}"
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export NUMEXPR_NUM_THREADS=1
+
+cd "${SLURM_SUBMIT_DIR:?Submit this job from the repository root}"
+
+bash src/run_all_paths.sh

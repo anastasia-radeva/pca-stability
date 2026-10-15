@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Keep PATHWAY_JOBS * WORKERS within the CPUs allocated.
+# In Slurm, each concurrent pathway gets one node; outside Slurm, concurrency is local.
+# Keep WORKERS within CPUs per node and PATHWAY_JOBS within allocated nodes.
 ROOT="${DATA_ROOT:-${ROOT:-data}}"
 RESAMPLES="${RESAMPLES:-100}"
-WORKERS="${WORKERS:-32}"
-PATHWAY_JOBS="${PATHWAY_JOBS:-1}"
+WORKERS="${WORKERS:-4}"
+PATHWAY_JOBS="${PATHWAY_JOBS:-4}"
 PC_COUNT="${PC_COUNT:-100}"
 RUN_TIMESTAMP="${RUN_TIMESTAMP:-}"
 RUN_RANDOM="${RUN_RANDOM:-1}"
@@ -51,7 +52,19 @@ run_pathway() {
         while (( ${#PATHWAY_PIDS[@]} >= PATHWAY_JOBS )); do
             wait_for_oldest_pathway
         done
-        "${command[@]}" >"$log_file.console.log" 2>&1 &
+        if [[ -n "${SLURM_JOB_ID:-}" ]]; then
+            pathway_command=(
+                srun
+                --exclusive
+                --nodes=1
+                --ntasks=1
+                --cpus-per-task="${SLURM_CPUS_PER_TASK:-1}"
+                "${command[@]}"
+            )
+        else
+            pathway_command=("${command[@]}")
+        fi
+        "${pathway_command[@]}" >"$log_file.console.log" 2>&1 &
         PATHWAY_PIDS[${#PATHWAY_PIDS[@]}]="$!"
         PATHWAY_LABELS[${#PATHWAY_LABELS[@]}]="$label"
         local pid="${PATHWAY_PIDS[$((${#PATHWAY_PIDS[@]} - 1))]}"
@@ -172,7 +185,19 @@ if (( PC_COUNT < 1 )); then
     echo "PC_COUNT must be at least 1." >&2
     exit 1
 fi
+if [[ -n "${SLURM_JOB_ID:-}" ]]; then
+    if (( PATHWAY_JOBS > ${SLURM_JOB_NUM_NODES:-1} )); then
+        echo "PATHWAY_JOBS cannot exceed the allocated Slurm node count." >&2
+        exit 1
+    fi
+    if (( WORKERS > ${SLURM_CPUS_PER_TASK:-1} )); then
+        echo "WORKERS cannot exceed CPUs allocated per Slurm task." >&2
+        exit 1
+    fi
+fi
 
-run_scenario OutOfAfrica_3G09_chr22 YRI CEU CHB
+# Run the Ancient Europe model configured in conf/parameters/stdpopsim.yml.
+# Each pathway launches WORKERS resample processes; PATHWAY_JOBS controls concurrent pathways.
+run_scenario AncientEurope_4A21_chr22 OOA NE WA CHG ANA WHG EHG YAM NEO Bronze
+# run_scenario OutOfAfrica_3G09_chr22 YRI CEU CHB
 # run_scenario PapuansOutOfAfrica_10J19_chr22 YRI CEU CHB Papuan DenA NeaA Den1 Den2 Nea1 Ghost
-# run_scenario AncientEurope_4A21_chr22 OOA NE WE CHG ANA WHG EHG YAM NEO Bronze
