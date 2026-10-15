@@ -17,16 +17,16 @@ PapuansOutOfAfrica_10J19_chr22:
   contig: chr22
   genetic_map: HapMapII_GRCh38
   individuals:
-    YRI: 50
-    CEU: 50
-    CHB: 50
-    Papuan: 50
-    DenA: 50
-    NeaA: 50
-    Den1: 50
-    Den2: 50
-    Nea1: 50
-    Ghost: 50
+    YRI: 45
+    CEU: 45
+    CHB: 45
+    Papuan: 45
+    DenA: 45
+    NeaA: 45
+    Den1: 45
+    Den2: 45
+    Nea1: 45
+    Ghost: 45
   seed: 1
 
 AncientEurope_4A21_chr22:
@@ -36,14 +36,14 @@ AncientEurope_4A21_chr22:
   contig: chr22
   genetic_map: HapMapII_GRCh38
   individuals:
-    OOA: 50
-    NE: 50
-    WA: 50
-    CHG: 50
-    ANA: 50
-    WHG: 50
-    EHG: 50
-    YAM: 50
-    NEO: 50
-    Bronze: 50
+    OOA: 45
+    NE: 45
+    WA: 45
+    CHG: 45
+    ANA: 45
+    WHG: 45
+    EHG: 45
+    YAM: 45
+    NEO: 45
+    Bronze: 45
   seed: 1
