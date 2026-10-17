@@ -25,16 +25,16 @@ PapuansOutOfAfrica_10J19_chr22:
   contig: chr22
   genetic_map: HapMapII_GRCh38
   individuals:
-    YRI: 45
-    CEU: 45
-    CHB: 45
-    Papuan: 45
-    DenA: 45
-    NeaA: 45
-    Den1: 45
-    Den2: 45
-    Nea1: 45
-    Ghost: 45
+    YRI: 150
+    CEU: 150
+    CHB: 150
+    Papuan: 150
+    DenA: 150
+    NeaA: 150
+    Den1: 150
+    Den2: 150
+    Nea1: 150
+    Ghost: 150
   sampling_times:
     YRI: 0
     CEU: 0
