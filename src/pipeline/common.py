@@ -6,7 +6,9 @@ from dataclasses import dataclass, replace
 import logging
 import os
 from pathlib import Path
+import re
 import sys
+from fractions import Fraction
 from typing import Sequence
 
 import numpy as np
@@ -14,6 +16,7 @@ import pandas as pd
 
 
 LOGGER = logging.getLogger("pca_stability")
+DEFAULT_PGF_TEX_SYSTEM = os.environ.get("MPL_PGF_TEXSYSTEM", "pdflatex")
 
 
 class ColorFormatter(logging.Formatter):
@@ -38,6 +41,55 @@ class ColorFormatter(logging.Formatter):
 def add_logging_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--log-file", help="Optional path for the stage log file")
     parser.add_argument("--no-color", action="store_true", help="Disable terminal log colors")
+
+
+def add_pgf_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--tex-system",
+        choices=("pdflatex", "xelatex", "lualatex"),
+        default=DEFAULT_PGF_TEX_SYSTEM,
+        help=(
+            "LaTeX engine used to measure PGF plot text; defaults to "
+            "MPL_PGF_TEXSYSTEM or pdflatex."
+        ),
+    )
+
+
+def save_pgf_figure(
+    figure,
+    path: str | Path,
+    *,
+    tex_system: str,
+    reference_font_size: float,
+) -> None:
+    """Save a PGF fragment that inherits font settings from its LaTeX document."""
+
+    import matplotlib.pyplot as plt
+
+    with plt.rc_context(
+        {
+            "pgf.texsystem": tex_system,
+            "pgf.rcfonts": False,
+        }
+    ):
+        figure.savefig(path, bbox_inches="tight")
+    pgf_path = Path(path)
+    contents = pgf_path.read_text()
+    font_pattern = re.compile(r"\\fontsize\{([\d.]+)\}\{([\d.]+)\}\\selectfont")
+    reference = Fraction(str(reference_font_size))
+
+    def relative_font_size(match: re.Match[str]) -> str:
+        font_size = Fraction(match.group(1)).limit_denominator(1000) / reference
+        baseline_size = Fraction(match.group(2)).limit_denominator(1000) / reference
+        return (
+            r"\fontsize{\dimexpr\f@size pt*"
+            f"{font_size.numerator}/{font_size.denominator}"
+            r"\relax}{\dimexpr\f@size pt*"
+            f"{baseline_size.numerator}/{baseline_size.denominator}"
+            r"\relax}\selectfont"
+        )
+
+    pgf_path.write_text(font_pattern.sub(relative_font_size, contents))
 
 
 def configure_stage_logging(

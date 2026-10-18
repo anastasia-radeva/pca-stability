@@ -228,6 +228,21 @@ wheels = [
 ]
 
 [[package]]
+name = "demesdraw"
+version = "0.4.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "demes" },
+    { name = "matplotlib" },
+    { name = "numpy" },
+    { name = "scipy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0a/6e/a489b1029c8a167ff461d737d9ebc60e2ce868e13455b571c567e2fa0eac/demesdraw-0.4.1.tar.gz", hash = "sha256:b0fc5d49759187aaa750a98ff60fc0821397e5876bc6fd8b7b689a75e7d00f0b", size = 299904, upload-time = "2025-10-04T10:17:54.348Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/de/3c/9a80d239cbad95418816187cb39bd946ec78b8552e8704ff692d50327674/demesdraw-0.4.1-py3-none-any.whl", hash = "sha256:023cf309ec5587b99f2edf85396e76eafd5f6492a5deaec85d91515367c4d2e5", size = 23456, upload-time = "2025-10-04T10:17:52.843Z" },
+]
+
+[[package]]
 name = "executing"
 version = "2.2.1"
 source = { registry = "https://pypi.org/simple" }
@@ -704,6 +719,7 @@ name = "pca-stability"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "demesdraw" },
     { name = "ipykernel" },
     { name = "matplotlib" },
     { name = "msprime" },
@@ -719,6 +735,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "demesdraw", specifier = ">=0.4.1" },
     { name = "ipykernel", specifier = ">=7.4.0" },
     { name = "matplotlib", specifier = ">=3.10.9" },
     { name = "msprime", specifier = ">=1.4.1" },

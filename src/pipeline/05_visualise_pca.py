@@ -12,10 +12,24 @@ import pandas as pd
 import yaml
 
 try:
-    from .common import LOGGER, add_logging_arguments, configure_stage_logging
+    from .common import (
+        DEFAULT_PGF_TEX_SYSTEM,
+        LOGGER,
+        add_logging_arguments,
+        add_pgf_arguments,
+        configure_stage_logging,
+        save_pgf_figure,
+    )
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from pipeline.common import LOGGER, add_logging_arguments, configure_stage_logging
+    from pipeline.common import (
+        DEFAULT_PGF_TEX_SYSTEM,
+        LOGGER,
+        add_logging_arguments,
+        add_pgf_arguments,
+        configure_stage_logging,
+        save_pgf_figure,
+    )
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -123,6 +137,7 @@ def plot_single_pca(
     input_root: str | Path,
     output_root: str | Path,
     population_colors: dict[str, str] | None = None,
+    tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
 ) -> list[Path]:
     """Plot every pair among the first ten PCs for one PCA result."""
 
@@ -287,8 +302,15 @@ def plot_single_pca(
         output_path = output_dir / f"pca_{x_pc.lower()}_{y_pc.lower()}.pdf"
         fig.savefig(output_path, bbox_inches="tight", pad_inches=0.2)
         fig.savefig(output_path.with_suffix(".png"), dpi=180, bbox_inches="tight", pad_inches=0.2)
+        save_pgf_figure(
+            fig,
+            output_path.with_suffix(".pgf"),
+            tex_system=tex_system,
+            reference_font_size=10,
+        )
         plt.close(fig)
         outputs.append(output_path)
+        outputs.append(output_path.with_suffix(".pgf"))
     return outputs
 
 
@@ -301,6 +323,7 @@ def plot_pca_tree(
     timestamp: str | None = None,
     resample_name: str | None = None,
     config_path: str | Path = DEFAULT_SCENARIO_CONFIG,
+    tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
 ) -> list[Path]:
     """Plot selected smartpca outputs for one scenario."""
 
@@ -363,6 +386,7 @@ def plot_pca_tree(
                 input_root=scenario_root,
                 output_root=output_scenario_root,
                 population_colors=population_colors,
+                tex_system=tex_system,
             )
         )
     LOGGER.info("Plotting complete in %.1fs", time.perf_counter() - started)
@@ -393,6 +417,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(DEFAULT_SCENARIO_CONFIG),
         help="Scenario configuration containing population colors.",
     )
+    add_pgf_arguments(parser)
     parser.add_argument(
         "--evec",
         help="Plot only this .evec file instead of every PCA result under the scenario.",
@@ -432,6 +457,7 @@ def main() -> None:
         timestamp=args.timestamp,
         resample_name=args.resample_name,
         config_path=args.config,
+        tex_system=args.tex_system,
     )
     for output_path in output_paths:
         print(output_path)

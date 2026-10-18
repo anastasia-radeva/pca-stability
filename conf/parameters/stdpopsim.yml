@@ -13,9 +13,9 @@ OutOfAfrica_3G09_chr22:
     CEU: 0
     CHB: 0
   population_colors:
-    YRI: "#1f77b4"
-    CEU: "#17becf"
-    CHB: "#bcbd22"
+    YRI: "#5d64be"
+    CEU: "#dc747b"
+    CHB: "#74a12e"
   seed: 1
 
 PapuansOutOfAfrica_10J19_chr22:
@@ -47,16 +47,16 @@ PapuansOutOfAfrica_10J19_chr22:
     Nea1: 2000
     Ghost: 1900
   population_colors:
-    YRI: "#1f77b4"
-    Ghost: "#e377c2"
-    CEU: "#17becf"
-    CHB: "#bcbd22"
-    Papuan: "#7f7f7f"
-    Nea1: "#8c564b"
-    NeaA: "#2ca02c"
-    Den2: "#d62728"
-    Den1: "#9467bd"
-    DenA: "#ff7f0e"
+    YRI: "#5d64be"
+    Ghost: "#5a3f3f"
+    CEU: "#dc747b"
+    CHB: "#74a12e"
+    Papuan: "#621369"
+    Nea1: "#2baed0"
+    NeaA: "#1c5e6c"
+    Den2: "#d29b47"
+    Den1: "#e7d623"
+    DenA: "#c85200"
   seed: 1
 
 AncientEurope_4A21_chr22:

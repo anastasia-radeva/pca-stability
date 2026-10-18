@@ -16,5 +16,6 @@ dependencies = [
     "tskit",
     "ipykernel>=7.4.0",
     # Also make sure to have the [smartpca package](git@github.com:DReichLab/EIG.git) installed and available in your Python environment.
+    "demesdraw>=0.4.1",
 ]
 

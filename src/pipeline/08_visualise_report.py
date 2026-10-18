@@ -13,23 +13,39 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import yaml
 
 try:
-    from .common import LOGGER, add_logging_arguments, configure_stage_logging
+    from .common import (
+        DEFAULT_PGF_TEX_SYSTEM,
+        LOGGER,
+        add_logging_arguments,
+        add_pgf_arguments,
+        configure_stage_logging,
+        save_pgf_figure,
+    )
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from pipeline.common import LOGGER, add_logging_arguments, configure_stage_logging
+    from pipeline.common import (
+        DEFAULT_PGF_TEX_SYSTEM,
+        LOGGER,
+        add_logging_arguments,
+        add_pgf_arguments,
+        configure_stage_logging,
+        save_pgf_figure,
+    )
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REPORT_ROOT = PROJECT_ROOT / "data" / "07_report"
 DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "data" / "08_visualise_report"
+DEFAULT_SCENARIO_CONFIG = PROJECT_ROOT / "conf" / "parameters" / "stdpopsim.yml"
 DEFAULT_SCENARIO = "OutOfAfrica_3G09_chr22"
 PERTURBATION_PATTERN = re.compile(r"^(random|nonrandom)_(.+)_(\d+(?:\.\d+)?)$")
 REMOVAL_PATTERN = re.compile(r"^remove_population_(.+)$")
 PERTURBATION_KINDS = ("nonrandom", "random")
-MATCHA_GREEN = "#74A12E"
-MATCHA_GREEN_LIGHT = "#84966A"
+PLOT_FONT_SIZE = 16
+PLOT_FONT_SCALE = PLOT_FONT_SIZE / 12
 METRIC_PLOTS = {
     "PCs to explain variance threshold": ("PCs for 80% variance", "pcs-to-80pct-variance"),
     "Smallest principal angle": ("Smallest PC-space angle (radians)", "angle-smallest"),
@@ -64,13 +80,13 @@ plt.rcParams.update(
     {
         "font.family": "serif",
         "font.serif": ["Palatino", "Palatino Linotype", "Book Antiqua", "DejaVu Serif"],
-        "font.size": 12,
-        "axes.labelsize": 14,
-        "axes.titlesize": 16,
-        "xtick.labelsize": 12,
-        "ytick.labelsize": 12,
-        "legend.fontsize": 11,
-        "legend.title_fontsize": 11,
+        "font.size": PLOT_FONT_SIZE,
+        "axes.labelsize": 14 * PLOT_FONT_SCALE,
+        "axes.titlesize": 16 * PLOT_FONT_SCALE,
+        "xtick.labelsize": 12 * PLOT_FONT_SCALE,
+        "ytick.labelsize": 12 * PLOT_FONT_SCALE,
+        "legend.fontsize": 11 * PLOT_FONT_SCALE,
+        "legend.title_fontsize": 11 * PLOT_FONT_SCALE,
     }
 )
 SUMMARY_COLUMNS = (
@@ -318,15 +334,48 @@ def _shared_y_limits(frame: pd.DataFrame) -> dict[tuple[str, str], tuple[float, 
     return limits
 
 
+def load_population_colors(
+    scenario: str,
+    config_path: str | Path = DEFAULT_SCENARIO_CONFIG,
+) -> dict[str, str]:
+    """Load validated population colors for a scenario."""
+
+    with Path(config_path).open() as handle:
+        config = yaml.safe_load(handle)
+    scenario_config = config.get(scenario) if isinstance(config, dict) else None
+    if not isinstance(scenario_config, dict):
+        raise ValueError(f"Scenario '{scenario}' is missing from {config_path}.")
+
+    colors = scenario_config.get("population_colors")
+    if not isinstance(colors, dict) or not colors:
+        raise ValueError(
+            f"Scenario '{scenario}' has no population_colors mapping in {config_path}."
+        )
+    invalid = [
+        population
+        for population, color in colors.items()
+        if not isinstance(population, str)
+        or not isinstance(color, str)
+        or not matplotlib.colors.is_color_like(color)
+    ]
+    if invalid:
+        raise ValueError(
+            f"Scenario '{scenario}' has invalid population colors: {', '.join(map(str, invalid))}."
+        )
+    return colors
+
+
 def _plot_metric(
     frame: pd.DataFrame,
     *,
     metric: str,
     feature: str,
     population: str,
+    population_color: str,
     perturbation: str,
     y_limits: tuple[float, float] | None,
     output_path: Path,
+    tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
 ) -> bool:
     selected = frame[
         (frame["metric"] == metric)
@@ -348,8 +397,8 @@ def _plot_metric(
         marker="o",
         linewidth=2.5,
         markersize=6,
-        color=MATCHA_GREEN,
-        markerfacecolor=MATCHA_GREEN,
+        color=population_color,
+        markerfacecolor=population_color,
         label="Mean across resamples",
     )
     baseline_values = selected.loc[selected["fraction"] == 0, "mean"]
@@ -367,9 +416,9 @@ def _plot_metric(
             x_values,
             lower,
             upper,
-            color=MATCHA_GREEN_LIGHT,
+            color=population_color,
             alpha=0.2,
-            label="2.5–97.5% resample interval",
+            label="95% resample interval",
         )
     has_test_results = False
     for x, y, p_value in zip(x_values, means, selected["p_value"], strict=True):
@@ -390,13 +439,14 @@ def _plot_metric(
             xytext=(0, 8),
             textcoords="offset points",
             ha="center",
-            fontsize=11,
+            fontsize=11 * PLOT_FONT_SCALE,
         )
     ax.set_xlim(-0.04, 1.04)
     if y_limits is not None:
         ax.set_ylim(*y_limits)
     ticks = np.linspace(0, 1, 6)
     ax.set_xticks(ticks, [f"{value:.1f}" for value in ticks])
+    ax.tick_params(axis="y", pad=8)
     ax.set_xlabel(f"Fraction of {population} removed", labelpad=10)
     ax.set_ylabel(_metric_label(metric, feature), labelpad=12)
     ax.set_title(f"{perturbation.capitalize()} perturbation of {population}", pad=14)
@@ -405,15 +455,34 @@ def _plot_metric(
     ax.spines[["top", "right"]].set_visible(False)
     legend_title = None
     if has_test_results:
-        legend_title = "*p<.05, **p<.01, ***p<.001; ns: not significant"
-    ax.legend(
+        legend_title = (
+            r"$^{\ast}p < 0.05;\quad ^{\ast\ast}p < 0.01;\quad "
+            r"^{\ast\ast\ast}p < 0.001;\quad \mathrm{ns:\ not\ significant}$"
+        )
+    fig.legend(
+        loc="outside lower center",
+        ncols=3,
         title=legend_title,
+        fontsize=10 * PLOT_FONT_SCALE,
+        title_fontsize=9 * PLOT_FONT_SCALE,
+        borderpad=0.5,
+        labelspacing=0.8,
+        handlelength=2.6,
+        handletextpad=1.0,
+        columnspacing=1.0,
         frameon=True,
         framealpha=0.9,
         edgecolor="#D8DDD2",
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path.with_suffix(".pdf"), bbox_inches="tight", pad_inches=0.3)
     fig.savefig(output_path, dpi=180, bbox_inches="tight", pad_inches=0.3)
+    save_pgf_figure(
+        fig,
+        output_path.with_suffix(".pgf"),
+        tex_system=tex_system,
+        reference_font_size=PLOT_FONT_SIZE,
+    )
     plt.close(fig)
     return True
 
@@ -424,6 +493,8 @@ def build_visualisation_report(
     timestamp: str,
     report_root: str | Path = DEFAULT_REPORT_ROOT,
     output_root: str | Path = DEFAULT_OUTPUT_ROOT,
+    config_path: str | Path = DEFAULT_SCENARIO_CONFIG,
+    tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
 ) -> Path:
     """Create perturbation plots from stage-07 report tables."""
 
@@ -433,6 +504,13 @@ def build_visualisation_report(
     summary = load_report_summaries(reports)
     plot_frame = build_plot_frame(summary, populations)
     y_limits = _shared_y_limits(plot_frame)
+    population_colors = load_population_colors(scenario, config_path)
+    missing_colors = sorted(set(populations).difference(population_colors))
+    if missing_colors:
+        raise ValueError(
+            f"Missing configured colors for perturbed populations in '{scenario}': "
+            f"{', '.join(missing_colors)}."
+        )
 
     output_dir = Path(output_root) / scenario / timestamp
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -464,9 +542,11 @@ def build_visualisation_report(
                         metric=metric,
                         feature=feature,
                         population=population,
+                        population_color=population_colors[population],
                         perturbation=perturbation,
                         y_limits=y_limits.get((metric, feature)),
                         output_path=output_path,
+                        tex_system=tex_system,
                     )
 
     if plots_written == 0:
@@ -495,6 +575,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Root directory containing stage-07 reports.",
     )
     parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT))
+    parser.add_argument(
+        "--config",
+        default=str(DEFAULT_SCENARIO_CONFIG),
+        help="Scenario configuration containing population colors.",
+    )
+    add_pgf_arguments(parser)
     add_logging_arguments(parser)
     return parser
 
@@ -513,6 +599,8 @@ def main() -> None:
         timestamp=args.timestamp,
         report_root=args.report_root,
         output_root=args.output_root,
+        config_path=args.config,
+        tex_system=args.tex_system,
     )
     print(output_dir)
 

@@ -56,6 +56,15 @@ projection metrics, and pairwise population-difference scores.
 
 ## Visualise results
 
+Generate the stdpopsim demographic-model diagrams using each scenario's
+`population_colors`:
+
+```bash
+uv run python src/pipeline/00_visualise_demography.py
+```
+
+This writes PDF and PNG files under `data/00_visualise_demography/`.
+
 Plot PC pairs containing PC1 or PC2 for the original data and
 a resample from each available pathway:
 
@@ -76,6 +85,12 @@ uv run python src/pipeline/08_visualise_report.py \
 
 Plots are saved under `data/05_visualise_pca/` and
 `data/08_visualise_report/`.
+Both stages also write `.pgf` fragments for LaTeX documents. Include a
+fragment with `\input{...}` and load `\usepackage{pgf}` in the document
+preamble; the document supplies the text fonts when it compiles the plot.
+PGF export requires a TeX installation on the plotting machine. Select the
+text-measurement engine with `--tex-system xelatex` or `--tex-system lualatex`,
+or set `MPL_PGF_TEXSYSTEM`; the default is `pdflatex`.
 
 ## Exploration notebooks
 
