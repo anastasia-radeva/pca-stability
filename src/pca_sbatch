@@ -1,7 +1,7 @@
 #!/bin/bash
-#SBATCH --job-name=pca-stability-PAP
-#SBATCH --output=pca_stability_pap_output_%j.log
-#SBATCH --error=pca_stability_pap_error_%j.log
+#SBATCH --job-name=pca-stability
+#SBATCH --output=pca_stability_output_%j.log
+#SBATCH --error=pca_stability_error_%j.log
 #SBATCH --nodes=4
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=20
@@ -27,4 +27,5 @@ export NUMEXPR_NUM_THREADS=1
 
 cd "$PROJECT"
 
-bash src/run_all_paths_pap.sh
+# Usage: sbatch src/pca_sbatch --scenario OutOfAfrica_3G09_chr22
+bash src/run_all_paths.sh "$@"

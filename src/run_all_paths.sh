@@ -196,8 +196,27 @@ if [[ -n "${SLURM_JOB_ID:-}" ]]; then
     fi
 fi
 
-# Run the Ancient Europe model configured in conf/parameters/stdpopsim.yml.
+# Usage: run_all_paths.sh --scenario NAME [--populations "POP1 POP2 ..."] [--config FILE]
+# Populations default to the keys under `individuals` of the scenario in the stdpopsim config.
+SCENARIO=""
+POPULATIONS=""
+CONFIG="conf/parameters/stdpopsim.yml"
+while (( $# > 0 )); do
+    case "$1" in
+        --scenario) SCENARIO="$2"; shift 2 ;;
+        --populations) POPULATIONS="$2"; shift 2 ;;
+        --config) CONFIG="$2"; shift 2 ;;
+        *) echo "Unknown argument: $1" >&2; exit 1 ;;
+    esac
+done
+if [[ -z "$SCENARIO" ]]; then
+    echo "Usage: $0 --scenario NAME [--populations \"POP1 POP2\"] [--config FILE]" >&2
+    exit 1
+fi
+if [[ -z "$POPULATIONS" ]]; then
+    POPULATIONS="$(uv run python -c "import sys,yaml; print(' '.join(yaml.safe_load(open(sys.argv[1]))[sys.argv[2]]['individuals']))" "$CONFIG" "$SCENARIO")"
+fi
+read -r -a POPULATION_LIST <<< "$POPULATIONS"
+
 # Each pathway launches WORKERS resample processes; PATHWAY_JOBS controls concurrent pathways.
-run_scenario AncientEurope_4A21_chr22 OOA NE WA CHG ANA WHG EHG YAM NEO Bronze
-# run_scenario OutOfAfrica_3G09_chr22 YRI CEU CHB
-# run_scenario PapuansOutOfAfrica_10J19_chr22 YRI CEU CHB Papuan DenA NeaA Den1 Den2 Nea1 Ghost
+run_scenario "$SCENARIO" "${POPULATION_LIST[@]}"

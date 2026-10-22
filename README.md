@@ -40,8 +40,12 @@ use `--reuse-inputs --timestamp <timestamp>` to resume it from saved inputs.
 To run all configured pathways:
 
 ```bash
-./src/run_all_paths.sh
+./src/run_all_paths.sh --scenario OutOfAfrica_3G09_chr22
+# on Slurm: sbatch src/pca_sbatch --scenario OutOfAfrica_3G09_chr22
 ```
+
+Populations default to those listed under `individuals` in the scenario's
+config; override with `--populations "YRI CEU"`.
 
 The sweep covers random and non-random removals from 0.1 to 0.9, plus complete
 population removal, for YRI, CEU, and CHB. Set `RUN_TIMESTAMP` to resume a run.
