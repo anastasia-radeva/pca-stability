@@ -7,14 +7,13 @@ from __future__ import annotations
 
 import argparse
 
-import numpy as np
-
 
 def removal_fractions(start: int, stop: int, points: int) -> list[str]:
     """Return removal fractions (as strings) for sizes from `start` down to `stop`, excluding `start`."""
 
-    sizes = np.unique(np.round(np.geomspace(start, stop, points)).astype(int))[::-1]
-    return [f"{1 - int(size) / start:.4f}".rstrip("0").rstrip(".") for size in sizes if size < start]
+    ratio = (stop / start) ** (1 / (points - 1))
+    sizes = sorted({round(start * ratio**i) for i in range(points)}, reverse=True)
+    return [f"{1 - size / start:.4f}".rstrip("0").rstrip(".") for size in sizes if size < start]
 
 
 def main() -> None:
