@@ -175,6 +175,8 @@ def _metrics_are_healthy(
         "explained_variance",
         "population_projection",
         "projected_sample_distances",
+        "projected_sample_distances_euclidean",
+        "projected_sample_distances_weighted_euclidean",
     }
     return (
         isinstance(single_result_metrics, dict)

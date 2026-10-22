@@ -68,8 +68,32 @@ METRIC_PLOTS = {
         "assignment-accuracy",
     ),
     "Projection Mahalanobis distance margin (PC1-PC2)": (
-        "{feature} projections:\n Distance to {feature} centroid – Distance to assigned centroid",
+        "{feature} projections:\n Distance to {feature} centroid $-$ Distance to assigned centroid",
         "mahalanobis-margin",
+    ),
+    "Projected-sample Euclidean distance (PC1-PC2)": (
+        "{feature} projections:\n Euclidean distance to {feature} centroid",
+        "projected-euclidean",
+    ),
+    "Projection Euclidean source-population accuracy (PC1-PC2)": (
+        "{feature} projections:\n Source-population assignment accuracy (Euclidean)",
+        "assignment-accuracy-euclidean",
+    ),
+    "Projection Euclidean distance margin (PC1-PC2)": (
+        "{feature} projections:\n Distance to {feature} centroid $-$ Distance to assigned centroid (Euclidean)",
+        "euclidean-margin",
+    ),
+    "Projected-sample Weighted Euclidean distance (PC1-PC2)": (
+        "{feature} projections:\n Weighted Euclidean distance to {feature} centroid",
+        "projected-weighted-euclidean",
+    ),
+    "Projection Weighted Euclidean source-population accuracy (PC1-PC2)": (
+        "{feature} projections:\n Source-population assignment accuracy (Weighted Euclidean)",
+        "assignment-accuracy-weighted-euclidean",
+    ),
+    "Projection Weighted Euclidean distance margin (PC1-PC2)": (
+        "{feature} projections:\n Distance to {feature} centroid $-$ Distance to assigned centroid (Weighted Euclidean)",
+        "weighted-euclidean-margin",
     ),
     "Cumulative explained variance by first 10 PCs": (
         "Variance explained by first 10 PCs",
@@ -299,7 +323,7 @@ def _safe_name(value: str) -> str:
 def _metric_label(metric: str, feature: str) -> str:
     label = METRIC_PLOTS.get(metric, (metric, ""))[0]
     if metric == "Pairwise population difference scores":
-        population_pair = "–".join(feature.split(" | "))
+        population_pair = "$-$".join(feature.split(" | "))
         return f"{population_pair} population difference score"
     return label.format(feature=feature)
 

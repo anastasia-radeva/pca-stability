@@ -25,6 +25,7 @@ DEFAULT_PCA_ROOT = PROJECT_ROOT / "data" / "05_pca"
 DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "data" / "06_metrics"
 PROJECTED_SUFFIX = "_holdout"
 PROJECTION_PC_COUNT = 2
+ALTERNATIVE_DISTANCE_METHODS = ("euclidean", "weighted_euclidean")
 
 # helper
 def dataframe_records(frame: pd.DataFrame) -> list[dict]:
@@ -171,8 +172,14 @@ def compute_projected_sample_distances(
     frame: pd.DataFrame,
     *,
     suffix: str = PROJECTED_SUFFIX,
+    method: str = "mahalanobis",
+    eigenvalues: np.ndarray | None = None,
 ) -> pd.DataFrame:
-    """Measure projected samples with regularized Mahalanobis distances in PC1-PC2.
+    """Measure projected samples with distances in PC1-PC2.
+
+    `method` is "mahalanobis" (per-population covariance), "euclidean", or
+    "weighted_euclidean" (squared PC differences weighted by each PC's share of
+    the variance explained by the PCs used, which needs `eigenvalues`).
 
     smartpca projects samples whose population labels are absent from the poplist.
     The covariance for each centroid is estimated from non-held-out samples only.
@@ -197,9 +204,22 @@ def compute_projected_sample_distances(
         str(population): group[pc_cols].to_numpy(dtype=float)
         for population, group in reference.groupby("population", sort=True)
     }
+    if method == "weighted_euclidean":
+        if eigenvalues is None or len(eigenvalues) < PROJECTION_PC_COUNT:
+            raise ValueError("weighted_euclidean distances require the eigenvalues.")
+        leading = np.asarray(eigenvalues[:PROJECTION_PC_COUNT], dtype=float)
+        weights = np.diag(leading / leading.sum())
+    elif method == "euclidean":
+        weights = np.eye(PROJECTION_PC_COUNT)
+    elif method != "mahalanobis":
+        raise ValueError(f"Unknown distance method '{method}'.")
+
     fitted_populations = {}
     for population, values in reference_groups.items():
         if len(values) < 2:
+            continue
+        if method != "mahalanobis":
+            fitted_populations[population] = (values.mean(axis=0), weights)
             continue
         centered = values - values.mean(axis=0)
         covariance = centered.T @ centered / len(values)
@@ -259,6 +279,29 @@ def compute_projected_sample_distances(
             )
 
     return pd.DataFrame(rows)
+
+
+def summarise_projected_distances(table: pd.DataFrame, method: str) -> pd.DataFrame:
+    """Aggregate projected-sample distances per source population."""
+
+    if table.empty:
+        return pd.DataFrame()
+    return (
+        table.drop_duplicates(["sample_id", "target_population"])
+        .loc[lambda frame: frame["target_population"] == frame["source_population"]]
+        .groupby("source_population", sort=True)
+        .agg(
+            projected_sample_count=("sample_id", "nunique"),
+            **{
+                f"mean_{method}_distance": ("distance", "mean"),
+                f"median_{method}_distance": ("distance", "median"),
+            },
+            source_population_nearest_accuracy=("nearest_is_expected_population", "mean"),
+            mean_distance_margin=("distance_margin", "mean"),
+        )
+        .reset_index()
+        .rename(columns={"source_population": "population"})
+    )
 
 
 def require_projection_available(population: str, available: int, requested: int) -> None:
@@ -530,22 +573,13 @@ def summarise_single_result(
     centroid_distance_table = compute_centroid_distances(population_centroids, pc_count=pc_count)
     LOGGER.info("Computing projected-sample distances")
     projected_distance_table = compute_projected_sample_distances(frame)
-    projected_population_summary = pd.DataFrame()
-    if not projected_distance_table.empty:
-        projected_population_summary = (
-            projected_distance_table.drop_duplicates(["sample_id", "target_population"])
-            .loc[lambda table: table["target_population"] == table["source_population"]]
-            .groupby("source_population", sort=True)
-            .agg(
-                projected_sample_count=("sample_id", "nunique"),
-                mean_mahalanobis_distance=("distance", "mean"),
-                median_mahalanobis_distance=("distance", "median"),
-                source_population_nearest_accuracy=("nearest_is_expected_population", "mean"),
-                mean_distance_margin=("distance_margin", "mean"),
-            )
-            .reset_index()
-            .rename(columns={"source_population": "population"})
-        )
+    projected_population_summary = summarise_projected_distances(projected_distance_table, "mahalanobis")
+    alternative_distance_tables: dict[str, pd.DataFrame] = {}
+    alternative_distance_summaries: dict[str, pd.DataFrame] = {}
+    for method in ALTERNATIVE_DISTANCE_METHODS:
+        table = compute_projected_sample_distances(frame, method=method, eigenvalues=eigenvalues)
+        alternative_distance_tables[method] = table
+        alternative_distance_summaries[method] = summarise_projected_distances(table, method)
 
     # compute pcs-to-explain
     pcs_needed = pcs_to_explain_count(eigenvalues, threshold=variance_threshold)
@@ -628,6 +662,14 @@ def summarise_single_result(
         },
         "comparison_metrics": {},
     }
+    for method in ALTERNATIVE_DISTANCE_METHODS:
+        table = alternative_distance_tables[method]
+        metrics["single_result_metrics"][f"projected_sample_distances_{method}"] = {
+            "summary": {
+                "projected_sample_count": int(table["sample_id"].nunique()) if not table.empty else 0,
+            },
+            "population_summary": {"records": dataframe_records(alternative_distance_summaries[method])},
+        }
 
     if comparison_dir is not None:
         comparison_path = Path(comparison_dir) / "combined.evec"
@@ -656,6 +698,10 @@ def summarise_single_result(
             sep="\t",
             index=False,
         )
+        for method in ALTERNATIVE_DISTANCE_METHODS:
+            alternative_distance_tables[method].to_csv(
+                output_dir / f"projected_sample_distances_{method}.tsv", sep="\t", index=False
+            )
         if comparison_dir is not None and principal_angle_table is not None:
             principal_angle_table.to_csv(output_dir / "principal_angles.tsv", sep="\t", index=False)
 

@@ -100,6 +100,54 @@ METRIC_SPECS = (
         "value_column": "mean_distance_margin",
         "group_column": "population",
     },
+    {
+        "name": "projected_euclidean_distance",
+        "label": "Projected-sample Euclidean distance (PC1-PC2)",
+        "kind": "grouped_scalar",
+        "source": "single_result_metrics.projected_sample_distances_euclidean.population_summary.records",
+        "value_column": "mean_euclidean_distance",
+        "group_column": "population",
+    },
+    {
+        "name": "projection_euclidean_assignment_accuracy",
+        "label": "Projection Euclidean source-population accuracy (PC1-PC2)",
+        "kind": "grouped_scalar",
+        "source": "single_result_metrics.projected_sample_distances_euclidean.population_summary.records",
+        "value_column": "source_population_nearest_accuracy",
+        "group_column": "population",
+    },
+    {
+        "name": "projection_euclidean_distance_margin",
+        "label": "Projection Euclidean distance margin (PC1-PC2)",
+        "kind": "grouped_scalar",
+        "source": "single_result_metrics.projected_sample_distances_euclidean.population_summary.records",
+        "value_column": "mean_distance_margin",
+        "group_column": "population",
+    },
+    {
+        "name": "projected_weighted_euclidean_distance",
+        "label": "Projected-sample Weighted Euclidean distance (PC1-PC2)",
+        "kind": "grouped_scalar",
+        "source": "single_result_metrics.projected_sample_distances_weighted_euclidean.population_summary.records",
+        "value_column": "mean_weighted_euclidean_distance",
+        "group_column": "population",
+    },
+    {
+        "name": "projection_weighted_euclidean_assignment_accuracy",
+        "label": "Projection Weighted Euclidean source-population accuracy (PC1-PC2)",
+        "kind": "grouped_scalar",
+        "source": "single_result_metrics.projected_sample_distances_weighted_euclidean.population_summary.records",
+        "value_column": "source_population_nearest_accuracy",
+        "group_column": "population",
+    },
+    {
+        "name": "projection_weighted_euclidean_distance_margin",
+        "label": "Projection Weighted Euclidean distance margin (PC1-PC2)",
+        "kind": "grouped_scalar",
+        "source": "single_result_metrics.projected_sample_distances_weighted_euclidean.population_summary.records",
+        "value_column": "mean_distance_margin",
+        "group_column": "population",
+    },
 )
 
 
@@ -610,6 +658,12 @@ def build_population_projection_table(
         "projected_mahalanobis_distance",
         "projection_assignment_accuracy",
         "projection_distance_margin",
+        "projected_euclidean_distance",
+        "projection_euclidean_assignment_accuracy",
+        "projection_euclidean_distance_margin",
+        "projected_weighted_euclidean_distance",
+        "projection_weighted_euclidean_assignment_accuracy",
+        "projection_weighted_euclidean_distance_margin",
     }
     rows: list[dict[str, object]] = []
     for scenario in scenarios:
