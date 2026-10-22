@@ -519,12 +519,22 @@ def build_visualisation_report(
     output_root: str | Path = DEFAULT_OUTPUT_ROOT,
     config_path: str | Path = DEFAULT_SCENARIO_CONFIG,
     tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
+    fine_grained: bool = False,
 ) -> Path:
-    """Create perturbation plots from stage-07 report tables."""
+    """Create perturbation plots from stage-07 report tables.
+
+    By default only the regular 0.1-step grid is plotted. With `fine_grained`,
+    all available removal fractions (e.g. 0.95, 0.99) are included and the
+    plots go to a separate `<timestamp>_fine` directory.
+    """
 
     started = time.perf_counter()
     scenario_root = Path(report_root) / scenario
     populations, reports = discover_report_paths(scenario_root, timestamp)
+    if not fine_grained:
+        reports = [
+            report for report in reports if abs(report.fraction * 10 - round(report.fraction * 10)) < 1e-6
+        ]
     summary = load_report_summaries(reports)
     plot_frame = build_plot_frame(summary, populations)
     y_limits = _shared_y_limits(plot_frame)
@@ -536,7 +546,7 @@ def build_visualisation_report(
             f"{', '.join(missing_colors)}."
         )
 
-    output_dir = Path(output_root) / scenario / timestamp
+    output_dir = Path(output_root) / scenario / (f"{timestamp}_fine" if fine_grained else timestamp)
     output_dir.mkdir(parents=True, exist_ok=True)
     summary.to_csv(output_dir / "stage07_metric_summary.tsv", sep="\t", index=False)
     plot_frame.to_csv(output_dir / "plot_data.tsv", sep="\t", index=False)
@@ -604,6 +614,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(DEFAULT_SCENARIO_CONFIG),
         help="Scenario configuration containing population colors.",
     )
+    parser.add_argument(
+        "--fine-grained",
+        action="store_true",
+        help="Include all removal fractions (e.g. 0.95-0.99) and write to <timestamp>_fine.",
+    )
     add_pgf_arguments(parser)
     add_logging_arguments(parser)
     return parser
@@ -625,6 +640,7 @@ def main() -> None:
         output_root=args.output_root,
         config_path=args.config,
         tex_system=args.tex_system,
+        fine_grained=args.fine_grained,
     )
     print(output_dir)
 

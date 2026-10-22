@@ -133,6 +133,10 @@ run_remove_population() {
 }
 
 FRACTIONS=(0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9)
+# Optional extra, finer removal fractions, e.g. FINE_FRACTIONS="0.95 0.96 0.97 0.98 0.99".
+# Existing pathways are reused, so only the new fractions are computed.
+read -r -a EXTRA_FRACTIONS <<< "${FINE_FRACTIONS:-}"
+FRACTIONS+=("${EXTRA_FRACTIONS[@]}")
 
 run_scenario() {
     local scenario="$1"
