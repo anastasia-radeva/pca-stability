@@ -18,6 +18,33 @@ OutOfAfrica_3G09_chr22:
     CHB: "#74a12e"
   seed: 1
 
+# YRI is 10x larger than CEU/CHB (1000 vs 100 reference individuals per resample)
+# so that YRI can be shrunk from 10x to 0.1x of the other populations.
+OutOfAfrica_3G09_yri10x_chr22:
+  species: HomSap
+  model: OutOfAfrica_3G09
+  engine: msprime
+  contig: chr22
+  genetic_map: HapMapII_GRCh38
+  individuals:
+    YRI: 1050
+    CEU: 150
+    CHB: 150
+  holdout_count: 50
+  bootstrap_sizes:
+    YRI: 1000
+    CEU: 100
+    CHB: 100
+  sampling_times:
+    YRI: 0
+    CEU: 0
+    CHB: 0
+  population_colors:
+    YRI: "#5d64be"
+    CEU: "#dc747b"
+    CHB: "#74a12e"
+  seed: 1
+
 PapuansOutOfAfrica_10J19_chr22:
   species: HomSap
   model: PapuansOutOfAfrica_10J19

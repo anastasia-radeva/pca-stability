@@ -497,6 +497,16 @@ def parse_keep_fractions(value: str | None):
     return parsed
 
 
+def _scenario_settings(args: argparse.Namespace) -> dict:
+    """Optional per-scenario overrides (`bootstrap_sizes`, `holdout_count`) from the config."""
+
+    scenario = simulate.get_scenario(args.scenario, args.stdpopsim_config)
+    return {
+        "bootstrap_sizes": scenario.get("bootstrap_sizes"),
+        "holdout_count": scenario.get("holdout_count"),
+    }
+
+
 def run_pipeline(args: argparse.Namespace) -> list[Path]:
     if not args.timestamp:
         args.timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -504,6 +514,9 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
         raise ValueError("--timestamp must be a single directory name.")
     outputs: list[Path] = []
     data_root = Path(args.data_root)
+    settings = _scenario_settings(args)
+    if args.holdout_count is None:
+        args.holdout_count = settings["holdout_count"]
     LOGGER.info(
         "Run started | scenario=%s | perturbation=%s | timestamp=%s",
         args.scenario,
@@ -537,6 +550,7 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
                     seed=args.seed + index - 1,
                     timestamp=args.timestamp,
                     resample_index=index,
+                    population_sizes=settings["bootstrap_sizes"],
                 )
                 if not _resample_is_healthy(result.dataset_dir):
                     raise ValueError(f"Recreated resample is still incomplete: {result.dataset_dir}")
@@ -577,6 +591,7 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
             seed=args.seed,
             dry_run=args.dry_run,
             timestamp=args.timestamp,
+            population_sizes=settings["bootstrap_sizes"],
         )
         resample_dirs = [result.dataset_dir for result in resampled_results]
         outputs.extend(resample_dirs)

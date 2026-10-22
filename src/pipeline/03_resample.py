@@ -68,18 +68,28 @@ def _group_by_population(records: list[IndividualRecord]) -> dict[str, list[int]
 def _stratified_bootstrap_indices(
     rng: random.Random,
     grouped_indices: dict[str, list[int]],
+    population_sizes: dict[str, int] | None = None,
 ) -> tuple[list[int], dict[str, int]]:
     if not grouped_indices:
         raise ValueError("Cannot bootstrap an empty dataset.")
 
-    per_population_count = min(len(indices) for indices in grouped_indices.values())
-    if per_population_count < 1:
+    # By default every population is resampled to the size of the smallest one;
+    # `population_sizes` overrides this per population (e.g. an oversized YRI).
+    default_count = min(len(indices) for indices in grouped_indices.values())
+    if default_count < 1:
         raise ValueError("Cannot bootstrap an empty population.")
+    population_sizes = {str(key): int(value) for key, value in (population_sizes or {}).items()}
+    unknown = set(population_sizes) - set(grouped_indices)
+    if unknown:
+        raise ValueError(f"bootstrap_sizes names unknown populations: {', '.join(sorted(unknown))}")
 
     selected_indices: list[int] = []
     selection_counts: dict[str, int] = {}
     for population in sorted(grouped_indices):
         indices = grouped_indices[population]
+        per_population_count = population_sizes.get(population, default_count)
+        if per_population_count < 1:
+            raise ValueError(f"bootstrap size for {population} must be at least 1.")
         sampled = [indices[rng.randrange(len(indices))] for _ in range(per_population_count)]
         selected_indices.extend(sampled)
         selection_counts[population] = len(sampled)
@@ -98,6 +108,7 @@ def _write_resampled_dataset_to_dir(
     seed: int = 1,
     dry_run: bool = False,
     timestamp: str | None = None,
+    population_sizes: dict[str, int] | None = None,
 ) -> ResampledDataset:
     geno_in, snp_in, ind_in, poplist_in = load_preprocessed_inputs(
         scenario,
@@ -118,6 +129,7 @@ def _write_resampled_dataset_to_dir(
     selected_reference_positions, selection_counts = _stratified_bootstrap_indices(
         rng,
         grouped_reference_positions,
+        population_sizes,
     )
     bootstrapped_records = _bootstrap_individual_records(
         reference_records,
@@ -185,6 +197,7 @@ def write_resampled_dataset(
     dry_run: bool = False,
     timestamp: str | None = None,
     resample_index: int = 1,
+    population_sizes: dict[str, int] | None = None,
 ) -> ResampledDataset:
     if resample_index < 1:
         raise ValueError("resample_index must be at least 1.")
@@ -199,6 +212,7 @@ def write_resampled_dataset(
         seed=seed,
         dry_run=dry_run,
         timestamp=timestamp,
+        population_sizes=population_sizes,
     )
     return result
 
@@ -212,6 +226,7 @@ def write_resampled_datasets(
     seed: int = 1,
     dry_run: bool = False,
     timestamp: str | None = None,
+    population_sizes: dict[str, int] | None = None,
 ) -> list[ResampledDataset]:
     if count < 1:
         raise ValueError("--count must be at least 1.")
@@ -232,6 +247,7 @@ def write_resampled_datasets(
                 seed=seed + index - 1,
                 dry_run=dry_run,
                 timestamp=timestamp,
+                population_sizes=population_sizes,
             )
         )
         LOGGER.info("Resample %d/%d written: %s", index, count, output_dir)

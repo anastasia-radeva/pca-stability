@@ -400,6 +400,7 @@ def _plot_metric(
     y_limits: tuple[float, float] | None,
     output_path: Path,
     tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
+    size_axis: int | None = None,
 ) -> bool:
     selected = frame[
         (frame["metric"] == metric)
@@ -411,7 +412,11 @@ def _plot_metric(
         return False
 
     fig, ax = plt.subplots(figsize=(9, 6), layout="constrained")
+    if size_axis is not None:
+        selected = selected[selected["fraction"] < 1]
     x_values = selected["fraction"].to_numpy(dtype=float)
+    if size_axis is not None:
+        x_values = size_axis * (1 - x_values)
     means = selected["mean"].to_numpy(dtype=float)
     lower = selected["q025"].to_numpy(dtype=float)
     upper = selected["q975"].to_numpy(dtype=float)
@@ -465,13 +470,20 @@ def _plot_metric(
             ha="center",
             fontsize=11 * PLOT_FONT_SCALE,
         )
-    ax.set_xlim(-0.04, 1.04)
     if y_limits is not None:
         ax.set_ylim(*y_limits)
-    ticks = np.linspace(0, 1, 6)
-    ax.set_xticks(ticks, [f"{value:.1f}" for value in ticks])
+    if size_axis is None:
+        ax.set_xlim(-0.04, 1.04)
+        ticks = np.linspace(0, 1, 6)
+        ax.set_xticks(ticks, [f"{value:.1f}" for value in ticks])
+        ax.set_xlabel(f"Fraction of {population} removed", labelpad=10)
+    else:
+        ax.set_xscale("log")
+        ax.invert_xaxis()
+        ax.set_xticks(x_values, [f"{value:g}" for value in x_values], rotation=45)
+        ax.minorticks_off()
+        ax.set_xlabel(f"Number of {population} individuals (log scale)", labelpad=10)
     ax.tick_params(axis="y", pad=8)
-    ax.set_xlabel(f"Fraction of {population} removed", labelpad=10)
     ax.set_ylabel(_metric_label(metric, feature), labelpad=12)
     ax.set_title(f"{perturbation.capitalize()} perturbation of {population}", pad=14)
     ax.grid(axis="y", color="#D8DDD2", linewidth=0.8)
@@ -520,6 +532,7 @@ def build_visualisation_report(
     config_path: str | Path = DEFAULT_SCENARIO_CONFIG,
     tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
     fine_grained: bool = False,
+    size_axis: int | None = None,
 ) -> Path:
     """Create perturbation plots from stage-07 report tables.
 
@@ -531,7 +544,7 @@ def build_visualisation_report(
     started = time.perf_counter()
     scenario_root = Path(report_root) / scenario
     populations, reports = discover_report_paths(scenario_root, timestamp)
-    if not fine_grained:
+    if not fine_grained and size_axis is None:
         reports = [
             report for report in reports if abs(report.fraction * 10 - round(report.fraction * 10)) < 1e-6
         ]
@@ -546,7 +559,9 @@ def build_visualisation_report(
             f"{', '.join(missing_colors)}."
         )
 
-    output_dir = Path(output_root) / scenario / (f"{timestamp}_fine" if fine_grained else timestamp)
+    output_dir = Path(output_root) / scenario / (
+        f"{timestamp}_size" if size_axis is not None else f"{timestamp}_fine" if fine_grained else timestamp
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
     summary.to_csv(output_dir / "stage07_metric_summary.tsv", sep="\t", index=False)
     plot_frame.to_csv(output_dir / "plot_data.tsv", sep="\t", index=False)
@@ -581,6 +596,7 @@ def build_visualisation_report(
                         y_limits=y_limits.get((metric, feature)),
                         output_path=output_path,
                         tex_system=tex_system,
+                        size_axis=size_axis,
                     )
 
     if plots_written == 0:
@@ -619,6 +635,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include all removal fractions (e.g. 0.95-0.99) and write to <timestamp>_fine.",
     )
+    parser.add_argument(
+        "--size-axis",
+        type=int,
+        metavar="N",
+        help="Plot against the remaining number of individuals (log scale) instead of the removed "
+        "fraction, for a population that started with N individuals; writes to <timestamp>_size.",
+    )
     add_pgf_arguments(parser)
     add_logging_arguments(parser)
     return parser
@@ -641,6 +664,7 @@ def main() -> None:
         config_path=args.config,
         tex_system=args.tex_system,
         fine_grained=args.fine_grained,
+        size_axis=args.size_axis,
     )
     print(output_dir)
 

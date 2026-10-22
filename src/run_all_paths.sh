@@ -200,7 +200,7 @@ if [[ -n "${SLURM_JOB_ID:-}" ]]; then
     fi
 fi
 
-# Usage: run_all_paths.sh --scenario NAME [--populations "POP1 POP2 ..."] [--config FILE]
+# Usage: run_all_paths.sh --scenario NAME [--populations "POP1 POP2 ..."] [--config FILE] [--fractions "F1 F2 ..."] [--no-remove-population]
 # Populations default to the keys under `individuals` of the scenario in the stdpopsim config.
 SCENARIO=""
 POPULATIONS=""
@@ -210,11 +210,13 @@ while (( $# > 0 )); do
         --scenario) SCENARIO="$2"; shift 2 ;;
         --populations) POPULATIONS="$2"; shift 2 ;;
         --config) CONFIG="$2"; shift 2 ;;
+        --fractions) read -r -a FRACTIONS <<< "$2"; shift 2 ;;
+        --no-remove-population) RUN_REMOVE_POPULATION=0; shift ;;
         *) echo "Unknown argument: $1" >&2; exit 1 ;;
     esac
 done
 if [[ -z "$SCENARIO" ]]; then
-    echo "Usage: $0 --scenario NAME [--populations \"POP1 POP2\"] [--config FILE]" >&2
+    echo "Usage: $0 --scenario NAME [--populations \"POP1 POP2\"] [--config FILE] [--fractions "F1 F2 ..."] [--no-remove-population]" >&2
     exit 1
 fi
 if [[ -z "$POPULATIONS" ]]; then
