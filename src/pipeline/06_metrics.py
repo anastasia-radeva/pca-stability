@@ -224,12 +224,20 @@ def compute_projected_sample_distances(
         centered = values - values.mean(axis=0)
         covariance = centered.T @ centered / len(values)
         try:
+            if np.linalg.matrix_rank(covariance) < covariance.shape[0]:
+                raise np.linalg.LinAlgError("rank-deficient covariance")
             precision = np.linalg.inv(covariance)
-        except np.linalg.LinAlgError as exc:
-            raise ValueError(
-                f"Cannot compute projection distances for population '{population}': "
-                "the empirical PC1-PC2 covariance matrix is singular."
-            ) from exc
+        except np.linalg.LinAlgError:
+            # Happens when a small, bootstrapped reference set has duplicated or collinear
+            # points. The Mahalanobis distance is undefined for this resample; downstream
+            # stages skip resamples without a value.
+            LOGGER.warning(
+                "Skipping Mahalanobis distances: the empirical PC1-PC2 covariance of "
+                "population '%s' is singular (%d reference samples).",
+                population,
+                len(values),
+            )
+            return pd.DataFrame()
         fitted_populations[population] = (values.mean(axis=0), precision)
     if not fitted_populations:
         return pd.DataFrame()
