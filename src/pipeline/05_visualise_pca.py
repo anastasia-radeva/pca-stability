@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
 from itertools import combinations, cycle
@@ -51,6 +52,14 @@ INTERVAL_COLOR = "#E9AEB2"
 POPULATION_COLORS = [PLOT_COLOR, REFERENCE_COLOR, INTERVAL_COLOR]
 PROJECTION_PC_COUNT = 2
 PLOT_PC_COUNT = 10
+PERTURBATION_PATTERN = re.compile(r"^(random|nonrandom)_(.+)_(\d+(?:\.\d+)?)$")
+REMOVAL_PATTERN = re.compile(r"^remove_population_(.+)$")
+ASSIGNMENT_TITLES = {
+    "mahalanobis": "Mahalanobis assignment (PC1-PC2)",
+    "euclidean": "Euclidean assignment (PC1-PC2)",
+    "weighted_euclidean": "Weighted Euclidean assignment (PC1-PC2)",
+}
+ASSIGNMENT_SUFFIXES = {"euclidean": "_euclidean", "weighted_euclidean": "_weighted_euclidean"}
 
 TITLE_FONT_SIZE = 18
 AXIS_LABEL_FONT_SIZE = 15
@@ -131,6 +140,82 @@ def load_population_colors(
     return colors
 
 
+def describe_perturbation(relative_dir: Path) -> str:
+    """Human-readable perturbation, population and resample for a plot subtitle."""
+
+    perturbation = relative_dir.parts[0]
+    resample = relative_dir.parts[2] if len(relative_dir.parts) > 2 else None
+    removal = REMOVAL_PATTERN.fullmatch(perturbation)
+    perturbed = PERTURBATION_PATTERN.fullmatch(perturbation)
+    if perturbation == "unperturbed":
+        description = "Unperturbed"
+    elif perturbed:
+        kind, population, fraction = perturbed.groups()
+        description = f"{kind.capitalize()} removal of {population}, fraction {fraction} removed"
+    elif removal:
+        description = f"Population {removal.group(1)} removed"
+    else:
+        description = perturbation
+    return f"{description} ({resample})" if resample else description
+
+
+def compute_assignments(
+    reference: pd.DataFrame,
+    projected: pd.DataFrame,
+    pc_columns: list[str],
+    eigenvalues: list[float],
+) -> dict[str, dict[str, str]]:
+    """Nearest reference population per projected sample, for each assignment method.
+
+    Mahalanobis uses each population's covariance. Euclidean uses plain centroid
+    distances; weighted Euclidean weights each PC by its share of the eigenvalue
+    sum (as in 06_metrics.py). A method is omitted when a covariance is singular.
+    """
+
+    dimension = len(pc_columns)
+    leading = np.asarray(eigenvalues[:dimension], dtype=float)
+    weighted = np.diag(leading / leading.sum())
+    centroids: dict[str, np.ndarray] = {}
+    covariances: dict[str, np.ndarray] = {}
+    for population, subset in reference.groupby("population"):
+        values = subset[pc_columns].to_numpy(dtype=float)
+        if len(values) >= 2:
+            centered = values - values.mean(axis=0)
+            centroids[str(population)] = values.mean(axis=0)
+            covariances[str(population)] = centered.T @ centered / len(values)
+
+    matrices: dict[str, dict[str, np.ndarray]] = {
+        "euclidean": {population: np.eye(dimension) for population in centroids},
+        "weighted_euclidean": {population: weighted for population in centroids},
+    }
+    try:
+        matrices["mahalanobis"] = {
+            population: np.linalg.inv(covariance) for population, covariance in covariances.items()
+        }
+    except np.linalg.LinAlgError:
+        LOGGER.warning(
+            "Skipping Mahalanobis assignment plot: a PC1-PC2 covariance matrix is singular."
+        )
+
+    samples = {
+        str(row["sample_id"]): row[pc_columns].to_numpy(dtype=float)
+        for _, row in projected.iterrows()
+    }
+    assignments: dict[str, dict[str, str]] = {}
+    for method, matrix_by_population in matrices.items():
+        if not matrix_by_population or not samples:
+            continue
+        nearest: dict[str, str] = {}
+        for sample_id, sample_vector in samples.items():
+            distances = {}
+            for population, matrix in matrix_by_population.items():
+                delta = sample_vector - centroids[population]
+                distances[population] = float(np.sqrt(max(0.0, delta @ matrix @ delta)))
+            nearest[sample_id] = min(distances, key=distances.get)
+        assignments[method] = nearest
+    return assignments
+
+
 def plot_single_pca(
     evec_path: str | Path,
     *,
@@ -190,35 +275,12 @@ def plot_single_pca(
             f"{evec_path} does not contain PC1 and PC2 required for projection assignments."
         )
 
-    nearest_populations: dict[str, str] = {}
+    assignments: dict[str, dict[str, str]] = {}
     if not projected.empty:
-        fitted_populations = {}
-        for population, subset in reference.groupby("population"):
-            values = subset[assignment_pc_columns].to_numpy(dtype=float)
-            if len(values) >= 2:
-                centered = values - values.mean(axis=0)
-                covariance = centered.T @ centered / len(values)
-                try:
-                    precision = np.linalg.inv(covariance)
-                except np.linalg.LinAlgError as exc:
-                    raise ValueError(
-                        f"Cannot compute projection assignments for population '{population}': "
-                        "the empirical PC1-PC2 covariance matrix is singular."
-                    ) from exc
-                fitted_populations[str(population)] = (
-                    values.mean(axis=0),
-                    precision,
-                )
-
-        for _, sample in projected.iterrows():
-            sample_vector = sample[assignment_pc_columns].to_numpy(dtype=float)
-            distances = {}
-            for population, (centroid, precision) in fitted_populations.items():
-                delta = sample_vector - centroid
-                distances[population] = float(np.sqrt(max(0.0, delta @ precision @ delta)))
-            if distances:
-                nearest_populations[str(sample["sample_id"])] = min(distances, key=distances.get)
-    projected["nearest_population"] = projected["sample_id"].map(nearest_populations)
+        assignments = compute_assignments(
+            reference, projected, assignment_pc_columns, eigenvalues
+        )
+    perturbation_label = describe_perturbation(relative_dir)
 
     outputs: list[Path] = []
     pc_pairs = [
@@ -226,7 +288,19 @@ def plot_single_pca(
         for pair in combinations(plot_pc_columns, 2)
         if "PC1" in pair or "PC2" in pair
     ]
+    plot_variants = []
     for x_pc, y_pc in pc_pairs:
+        variants = list(assignments.items()) if assignments else [(None, {})]
+        for method, nearest_map in variants:
+            plot_variants.append((x_pc, y_pc, method, nearest_map))
+
+    for x_pc, y_pc, method, nearest_map in plot_variants:
+        if method is None:
+            projected_view = projected.iloc[0:0]
+        else:
+            projected_view = projected.assign(
+                nearest_population=projected["sample_id"].map(nearest_map)
+            )
         fig, ax = plt.subplots(figsize=(10, 7.5))
         for population, subset in reference.groupby("population"):
             ax.scatter(
@@ -237,7 +311,7 @@ def plot_single_pca(
                 color=color_by_population[population],
                 label=population,
             )
-        for (source, nearest), subset in projected.groupby(
+        for (source, nearest), subset in projected_view.groupby(
             ["source_population", "nearest_population"], dropna=False
         ):
             if source != nearest:
@@ -279,11 +353,20 @@ def plot_single_pca(
             else y_pc
         )
         title = (
-            "Mahalanobis assignment (PC1-PC2)"
-            if (x_pc, y_pc) == ("PC1", "PC2")
+            ASSIGNMENT_TITLES[method]
+            if method is not None
             else f"{x_pc} vs. {y_pc}"
         )
-        ax.set_title(title, fontsize=TITLE_FONT_SIZE, pad=14)
+        ax.set_title(title, fontsize=TITLE_FONT_SIZE, pad=26)
+        ax.text(
+            0.5,
+            1.01,
+            perturbation_label,
+            transform=ax.transAxes,
+            ha="center",
+            va="bottom",
+            fontsize=LEGEND_FONT_SIZE,
+        )
         ax.set_xlabel(x_label, fontsize=AXIS_LABEL_FONT_SIZE, labelpad=8)
         ax.set_ylabel(y_label, fontsize=AXIS_LABEL_FONT_SIZE, labelpad=8)
         ax.tick_params(axis="both", labelsize=TICK_FONT_SIZE)
@@ -299,7 +382,8 @@ def plot_single_pca(
         ax.grid(alpha=0.2)
         fig.tight_layout(rect=(0, 0.1, 1, 1))
 
-        output_path = output_dir / f"pca_{x_pc.lower()}_{y_pc.lower()}.pdf"
+        suffix = ASSIGNMENT_SUFFIXES.get(method, "")
+        output_path = output_dir / f"pca_{x_pc.lower()}_{y_pc.lower()}{suffix}.pdf"
         fig.savefig(output_path, bbox_inches="tight", pad_inches=0.2)
         fig.savefig(output_path.with_suffix(".png"), dpi=180, bbox_inches="tight", pad_inches=0.2)
         save_pgf_figure(
