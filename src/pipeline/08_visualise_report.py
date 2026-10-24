@@ -76,11 +76,11 @@ METRIC_PLOTS = {
         "projected-euclidean",
     ),
     "Projection Euclidean source-population accuracy (PC1-PC2)": (
-        "{feature} projections:\n Source-population assignment accuracy (Euclidean)",
+        "{feature} projections:\n Source-population assignment accuracy\n (Euclidean)",
         "assignment-accuracy-euclidean",
     ),
     "Projection Euclidean distance margin (PC1-PC2)": (
-        "{feature} projections:\n Distance to {feature} centroid $-$ Distance to assigned centroid (Euclidean)",
+        "{feature} projections:\n Distance to {feature} centroid $-$ Distance to assigned centroid\n (Euclidean)",
         "euclidean-margin",
     ),
     "Projected-sample Weighted Euclidean distance (PC1-PC2)": (
@@ -88,11 +88,11 @@ METRIC_PLOTS = {
         "projected-weighted-euclidean",
     ),
     "Projection Weighted Euclidean source-population accuracy (PC1-PC2)": (
-        "{feature} projections:\n Source-population assignment accuracy (Weighted Euclidean)",
+        "{feature} projections:\n Source-population assignment accuracy\n (Weighted Euclidean)",
         "assignment-accuracy-weighted-euclidean",
     ),
     "Projection Weighted Euclidean distance margin (PC1-PC2)": (
-        "{feature} projections:\n Distance to {feature} centroid $-$ Distance to assigned centroid (Weighted Euclidean)",
+        "{feature} projections:\n Distance to {feature} centroid $-$ Distance to assigned centroid\n (Weighted Euclidean)",
         "weighted-euclidean-margin",
     ),
     "Cumulative explained variance by first 10 PCs": (
@@ -342,11 +342,47 @@ def _metric_scope(frame: pd.DataFrame) -> dict[str, str]:
     return scope
 
 
+EUCLIDEAN_SCALE_GROUPS = (
+    (
+        "Projected-sample Euclidean distance (PC1-PC2)",
+        "Projected-sample Weighted Euclidean distance (PC1-PC2)",
+    ),
+    (
+        "Projection Euclidean distance margin (PC1-PC2)",
+        "Projection Weighted Euclidean distance margin (PC1-PC2)",
+    ),
+    (
+        "Projection source-population accuracy (PC1-PC2)",
+        "Projection Euclidean source-population accuracy (PC1-PC2)",
+        "Projection Weighted Euclidean source-population accuracy (PC1-PC2)",
+    ),
+)
+
+
+def _scale_group(metric: str) -> tuple[str, ...]:
+    """Metric variants that must share one y-axis range across populations."""
+
+    for group in EUCLIDEAN_SCALE_GROUPS:
+        if metric in group:
+            return group
+    return ()
+
+
 def _shared_y_limits(frame: pd.DataFrame) -> dict[tuple[str, str], tuple[float, float]]:
-    """Return common metric/feature limits across every population and mode."""
+    """Return common metric/feature limits across every population and mode.
+
+    Metrics listed in EUCLIDEAN_SCALE_GROUPS share one range across all
+    target populations so they are directly comparable.
+    """
 
     limits: dict[tuple[str, str], tuple[float, float]] = {}
-    for (metric, feature), group in frame.groupby(["metric", "feature"], sort=False):
+    keys = frame[["metric", "feature"]].drop_duplicates().itertuples(index=False)
+    for metric, feature in keys:
+        shared = _scale_group(str(metric))
+        if shared:
+            group = frame[frame["metric"].isin(shared)]
+        else:
+            group = frame[(frame["metric"] == metric) & (frame["feature"] == feature)]
         values = group[["mean", "q025", "q975"]].to_numpy(dtype=float).ravel()
         values = values[np.isfinite(values)]
         if values.size == 0:
