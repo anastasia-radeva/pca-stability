@@ -159,7 +159,13 @@ class ScenarioMetrics:
 
 
 def load_json(path: str | Path) -> dict:
-    return json.loads(Path(path).read_text())
+    text = Path(path).read_text()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"Corrupt or empty JSON file ({len(text)} bytes), delete it and rerun the metrics stage: {path}"
+        ) from error
 
 
 def resolve_aggregate_path(

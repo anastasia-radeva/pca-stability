@@ -8,6 +8,7 @@ import fcntl
 import json
 import logging
 import multiprocessing
+import os
 from logging.handlers import QueueHandler, QueueListener
 import subprocess
 import time
@@ -57,7 +58,10 @@ def _write_aggregate_metrics(
             ]
         },
     }
-    aggregate_path.write_text(json.dumps(payload, indent=2) + "\n")
+    # Write to a temporary file first so an interrupted run never leaves a truncated aggregate behind.
+    tmp_path = aggregate_path.with_name(aggregate_path.name + ".tmp")
+    tmp_path.write_text(json.dumps(payload, indent=2) + "\n")
+    os.replace(tmp_path, aggregate_path)
     return aggregate_path
 
 
