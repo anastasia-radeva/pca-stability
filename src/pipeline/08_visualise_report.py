@@ -437,6 +437,7 @@ def _plot_metric(
     output_path: Path,
     tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
     size_axis: int | None = None,
+    vertical_markers: bool = False,
 ) -> bool:
     selected = frame[
         (frame["metric"] == metric)
@@ -501,9 +502,11 @@ def _plot_metric(
         ax.annotate(
             marker,
             (x, y),
-            xytext=(0, 8),
+            xytext=(0, 6),
             textcoords="offset points",
             ha="center",
+            va="bottom",
+            rotation=90 if vertical_markers else 0,
             fontsize=11 * PLOT_FONT_SCALE,
         )
     if y_limits is not None:
@@ -567,13 +570,13 @@ def build_visualisation_report(
     output_root: str | Path = DEFAULT_OUTPUT_ROOT,
     config_path: str | Path = DEFAULT_SCENARIO_CONFIG,
     tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
-    fine_grained: bool = False,
     size_axis: int | None = None,
+    fine_grained: bool = False,
 ) -> Path:
     """Create perturbation plots from stage-07 report tables.
 
     By default only the regular 0.1-step grid is plotted. With `fine_grained`,
-    all available removal fractions (e.g. 0.95, 0.99) are included and the
+    all available removal fractions (e.g. 0.6234, 0.95) are included and the
     plots go to a separate `<timestamp>_fine` directory.
     """
 
@@ -633,6 +636,7 @@ def build_visualisation_report(
                         output_path=output_path,
                         tex_system=tex_system,
                         size_axis=size_axis,
+                        vertical_markers=fine_grained,
                     )
 
     if plots_written == 0:
@@ -669,7 +673,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--fine-grained",
         action="store_true",
-        help="Include all removal fractions (e.g. 0.95-0.99) and write to <timestamp>_fine.",
+        help="Include all removal fractions found in the reports (e.g. 0.6234, 0.95) and write to <timestamp>_fine. "
+        "Without it only the 0.1-step grid is plotted, into <timestamp>.",
     )
     parser.add_argument(
         "--size-axis",
@@ -699,8 +704,8 @@ def main() -> None:
         output_root=args.output_root,
         config_path=args.config,
         tex_system=args.tex_system,
-        fine_grained=args.fine_grained,
         size_axis=args.size_axis,
+        fine_grained=args.fine_grained,
     )
     print(output_dir)
 
