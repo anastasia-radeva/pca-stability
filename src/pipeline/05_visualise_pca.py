@@ -423,7 +423,12 @@ def plot_pca_tree(
         raise ValueError("--resample-name requires --timestamp.")
     if timestamp:
         selected_files = []
-        original_path = scenario_root / "unperturbed" / timestamp / "combined.evec"
+        unperturbed_dir = scenario_root / "unperturbed" / timestamp
+        original_path = unperturbed_dir / "combined.evec"
+        if resample_name:
+            resample_original = unperturbed_dir / resample_name / "combined.evec"
+            if resample_original.is_file():
+                original_path = resample_original
         found_resample = False
         for path in evec_files:
             relative_parts = path.relative_to(scenario_root).parts
