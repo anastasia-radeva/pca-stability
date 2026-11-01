@@ -58,6 +58,42 @@ comparisons. Outputs are organized by stage, scenario, pathway, and timestamp
 under `data/`. Stage 07 reports include explained variance, principal angles,
 projection metrics, and pairwise population-difference scores.
 
+### Real data: Apoikia (modern PCA, ancient projection)
+
+The `Apoikia_ModernPCA_AncientProjection` scenario reads a labelled EIGENSTRAT
+dataset (`source: eigenstrat`) instead of simulating. The first
+`projected_individuals` rows of the `.ind` file are ancient samples; they are
+projected onto a PCA fitted on the modern samples and labelled `*_holdout`.
+Ancient samples without a modern equivalent carry the label `None` and are not
+scored for accuracy. Reference populations smaller than `min_population_size`
+are dropped. Preprocessing writes `id_map.tsv` for sample IDs that were
+shortened to fit smartpca's length limit.
+
+The scenario uses `bootstrap_mode: proportional`, so each population is
+resampled to its own size rather than to the smallest population's size.
+Holdouts are always included in full.
+
+Run the three random perturbation paths on Slurm:
+
+```bash
+RUN_TIMESTAMP=<ts> RESAMPLES=30 PATHWAY_JOBS=4 sbatch --job-name=pca-apoikia src/pca_sbatch \
+  --scenario Apoikia_ModernPCA_AncientProjection --random-only \
+  --fractions "X" --group-min-sizes "N 0"
+```
+
+- Default per-population pathway: removes X% from one population at a time.
+- `--group-min-sizes N`: removes X% from every population with at least N
+  individuals at once (`random_ge<N>_<X>`).
+- `--group-min-sizes 0`: removes X% from all populations at once
+  (`random_all_<X>`).
+- `--no-per-population` skips the per-population pathway.
+- `--random-only` skips non-random and population-removal pathways.
+
+Each `random_multi` perturbation keeps at least 3 individuals per thinned
+population. `--min-population-size` on `src/run.py` sets the same threshold
+for a single run.
+
+
 ## Visualise results
 
 Generate the stdpopsim demographic-model diagrams using each scenario's
@@ -86,6 +122,10 @@ uv run python src/pipeline/08_visualise_report.py \
   --scenario OutOfAfrica_3G09_chr22 \
   --timestamp <timestamp>
 ```
+uv run python src/pipeline/05_visualise_pca.py \
+--scenario AncientEurope_4A21_chr22 \
+--timestamp 20261022_224720_4189296 \
+--resample-name resample_0001
 
 Plots are saved under `data/05_visualise_pca/` and
 `data/08_visualise_report/`.

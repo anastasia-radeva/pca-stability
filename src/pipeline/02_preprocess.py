@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import random
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 import sys
@@ -18,6 +19,9 @@ from pipeline.common import LOGGER, add_logging_arguments, configure_stage_loggi
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "conf" / "parameters" / "stdpopsim.yml"
 DEFAULT_DATA_ROOT = PROJECT_ROOT / "data"
+
+
+MAX_SAMPLE_ID_LENGTH = 20
 
 
 @dataclass(frozen=True)
@@ -285,6 +289,193 @@ def append_selected_genotypes(source: str | Path, destination_handle, column_ind
             destination_handle.write("".join(values[index] for index in column_indices) + "\n")
 
 
+def is_eigenstrat_scenario(scenario: dict) -> bool:
+    """Real-data scenarios supply EIGENSTRAT files instead of a simulation."""
+
+    return scenario.get("source") == "eigenstrat"
+
+
+@dataclass(frozen=True)
+class EigenstratInput:
+    prefix: Path
+    rows: list[tuple[str, str, str]]
+    projected_count: int
+    reference_counts: dict[str, int]
+    kept_populations: list[str]
+
+
+def load_eigenstrat_input(scenario: dict) -> EigenstratInput:
+    """Read the .ind of a real-data scenario and decide which modern populations are fitted.
+
+    The first `projected_individuals` rows are the individuals that are only
+    projected (e.g. ancient samples); their label is the modern population they
+    are assigned to, or "None" if they have no modern equivalent. All remaining
+    rows form the reference panel; populations smaller than
+    `min_population_size` are dropped.
+    """
+
+    prefix = Path(scenario["eigenstrat_prefix"])
+    if not prefix.is_absolute():
+        prefix = PROJECT_ROOT / prefix
+    rows: list[tuple[str, str, str]] = []
+    with prefix.with_suffix(".ind").open() as handle:
+        for line in handle:
+            fields = line.split()
+            if fields:
+                rows.append((fields[0], fields[1], fields[2]))
+    projected_count = int(scenario.get("projected_individuals", 0))
+    if not 0 < projected_count < len(rows):
+        raise ValueError("'projected_individuals' must be between 1 and the number of individuals - 1.")
+    reference_counts: dict[str, int] = {}
+    for _, _, population in rows[projected_count:]:
+        reference_counts[population] = reference_counts.get(population, 0) + 1
+    min_size = int(scenario.get("min_population_size", 0))
+    kept = sorted(population for population, count in reference_counts.items() if count >= min_size)
+    return EigenstratInput(prefix, rows, projected_count, reference_counts, kept)
+
+
+def list_reference_populations(scenario: dict) -> list[str]:
+    """Populations fitted by the scenario, in the order used for perturbation pathways."""
+
+    if is_eigenstrat_scenario(scenario):
+        return load_eigenstrat_input(scenario).kept_populations
+    return list(scenario["individuals"])
+
+
+def unpack_packed_genotypes(
+    geno_path: str | Path,
+    destination_handle,
+    column_indices: list[int],
+    *,
+    chunk_snps: int = 20000,
+) -> int:
+    """Write a packed EIGENSTRAT .geno as text rows, keeping only `column_indices`.
+
+    Text EIGENSTRAT genotypes are the count of reference alleles (0, 1, 2) with
+    9 for missing. In the packed format each individual uses two bits, most
+    significant bits first: 00 -> 0, 01 -> 1, 10 -> 2, 11 -> missing
+    (verified against EIGENSOFT's convertf).
+    """
+
+    lookup = np.frombuffer(b"0129", dtype=np.uint8)
+    shifts = np.array([6, 4, 2, 0], dtype=np.uint8)
+    columns = np.asarray(column_indices, dtype=np.int64)
+    written = 0
+    with Path(geno_path).open("rb") as handle:
+        header = handle.read(48).split()
+        individual_count, snp_count = int(header[1]), int(header[2])
+        record_length = max(48, (individual_count + 3) // 4)
+        handle.seek(record_length)
+        remaining = snp_count
+        while remaining > 0:
+            take = min(chunk_snps, remaining)
+            raw = handle.read(take * record_length)
+            if len(raw) != take * record_length:
+                raise ValueError(f"Packed genotype file {geno_path} is truncated.")
+            packed = np.frombuffer(raw, dtype=np.uint8).reshape(take, record_length)
+            codes = (packed[:, :, None] >> shifts) & 3
+            codes = codes.reshape(take, record_length * 4)[:, :individual_count]
+            text = np.empty((take, len(columns) + 1), dtype=np.uint8)
+            text[:, :-1] = lookup[codes[:, columns]]
+            text[:, -1] = ord("\n")
+            destination_handle.write(text.tobytes().decode("ascii"))
+            remaining -= take
+            written += take
+    return written
+
+
+def preprocess_eigenstrat(
+    dictionary_name: str,
+    scenario: dict,
+    *,
+    data_root: str | Path = DEFAULT_DATA_ROOT,
+    timestamp: str | None = None,
+) -> Path:
+    """Prepare a real-data EIGENSTRAT dataset in the layout produced for simulations.
+
+    Projected individuals receive the `_holdout` suffix on their ID and label,
+    which is what the downstream stages use to decide who is fitted and who is
+    only projected. Reference populations below `min_population_size` are removed
+    and projected individuals assigned to them are relabelled "None".
+    """
+
+    started = time.perf_counter()
+    source = load_eigenstrat_input(scenario)
+    kept = set(source.kept_populations)
+    output_dir = Path(data_root) / "02_preprocessed" / dictionary_name
+    if timestamp is not None:
+        output_dir /= timestamp
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    selected_columns: list[int] = []
+    marked_rows: list[tuple[str, str, str]] = []
+    renamed_ids: list[tuple[str, str]] = []
+    for index, (sample_id, sex, population) in enumerate(source.rows):
+        # smartpca rejects IDs of 40+ characters and the pipeline appends
+        # "_holdout" / "_bootNN", so long IDs are replaced (mapping is kept).
+        if len(sample_id) > MAX_SAMPLE_ID_LENGTH:
+            short_id = f"{'A' if index < source.projected_count else 'M'}{index + 1:05d}"
+            renamed_ids.append((short_id, sample_id))
+            sample_id = short_id
+        if index < source.projected_count:
+            label = population if population in kept else "None"
+            marked_rows.append((f"{sample_id}_holdout", sex, f"{label}_holdout"))
+        elif population in kept:
+            marked_rows.append((sample_id, sex, population))
+        else:
+            continue
+        selected_columns.append(index)
+
+    geno_source = source.prefix.with_suffix(".geno")
+    with geno_source.open("rb") as handle:
+        packed = handle.read(4) == b"GENO"
+    with (output_dir / "combined.geno").open("w") as combined_geno:
+        if packed:
+            site_count = unpack_packed_genotypes(geno_source, combined_geno, selected_columns)
+        else:
+            append_selected_genotypes(geno_source, combined_geno, selected_columns)
+            site_count = _line_count(output_dir / "combined.geno")
+    shutil.copyfile(source.prefix.with_suffix(".snp"), output_dir / "combined.snp")
+    write_ind_file(marked_rows, output_dir / "combined.ind")
+    write_pop_file(source.kept_populations, output_dir / "combined.pops")
+    (output_dir / "id_map.tsv").write_text(
+        "".join(f"{short_id}\t{original_id}\n" for short_id, original_id in renamed_ids)
+    )
+    dropped = {
+        population: count
+        for population, count in sorted(source.reference_counts.items())
+        if population not in kept
+    }
+    (output_dir / "summary.txt").write_text(
+        "\n".join(
+            [
+                f"scenario: {dictionary_name}",
+                f"source: eigenstrat ({source.prefix})",
+                f"individuals_reference: {sum(source.reference_counts[p] for p in kept)}",
+                f"individuals_projected: {source.projected_count}",
+                f"populations: {len(kept)}",
+                f"min_population_size: {int(scenario.get('min_population_size', 0))}",
+                f"dropped_populations: {dropped}",
+                f"total_sites: {site_count}",
+            ]
+        )
+        + "\n"
+    )
+    LOGGER.info(
+        "EIGENSTRAT preprocessing complete in %.1fs; %d sites, %d populations, %d projected individuals",
+        time.perf_counter() - started,
+        site_count,
+        len(kept),
+        source.projected_count,
+    )
+    return output_dir
+
+
+def _line_count(path: Path) -> int:
+    with path.open() as handle:
+        return sum(1 for line in handle if line.strip())
+
+
 def preprocess_scenario(
     dictionary_name: str,
     *,
@@ -298,6 +489,13 @@ def preprocess_scenario(
 
     started = time.perf_counter()
     scenario = get_scenario(dictionary_name, config_path)
+    if is_eigenstrat_scenario(scenario):
+        return preprocess_eigenstrat(
+            dictionary_name,
+            scenario,
+            data_root=data_root,
+            timestamp=timestamp,
+        )
     simulation_directories = find_simulation_directories(dictionary_name, data_root, timestamp)
     output_dir = Path(data_root) / "02_preprocessed" / dictionary_name
     if timestamp is not None:

@@ -12,6 +12,8 @@ RUN_TIMESTAMP="${RUN_TIMESTAMP:-}"
 RUN_RANDOM="${RUN_RANDOM:-1}"
 RUN_NONRANDOM="${RUN_NONRANDOM:-1}"
 RUN_REMOVE_POPULATION="${RUN_REMOVE_POPULATION:-1}"
+RUN_PER_POPULATION="${RUN_PER_POPULATION:-1}"
+GROUP_MIN_SIZES=()
 BOOTSTRAP_INPUTS_READY=0
 PARALLEL_PATHWAYS_READY=0
 CURRENT_SCENARIO=""
@@ -122,6 +124,23 @@ run_nonrandom() {
         --removal-fraction "$fraction"
 }
 
+# Thins every population with at least MIN_SIZE individuals at once (0 = all populations).
+run_random_multi() {
+    local scenario="$1"
+    local min_size="$2"
+    local fraction="$3"
+    local label="random_ge${min_size}_${fraction}"
+    if (( min_size == 0 )); then
+        label="random_all_${fraction}"
+    fi
+
+    run_pathway "$label" \
+        --scenario "$scenario" \
+        --perturbation random_multi \
+        --min-population-size "$min_size" \
+        --removal-fraction "$fraction"
+}
+
 run_remove_population() {
     local scenario="$1"
     local population="$2"
@@ -152,6 +171,9 @@ run_scenario() {
     fi
     PARALLEL_PATHWAYS_READY=0
     echo "Scenario $scenario uses shared run timestamp $RUN_TIMESTAMP"
+    if [[ "$RUN_PER_POPULATION" != "1" ]]; then
+        set --
+    fi
     for population in "$@"; do
         for fraction in "${FRACTIONS[@]}"; do
             if [[ "$RUN_RANDOM" == "1" ]]; then
@@ -165,6 +187,11 @@ run_scenario() {
         if [[ "$RUN_REMOVE_POPULATION" == "1" ]]; then
             run_remove_population "$scenario" "$population"
         fi
+    done
+    for min_size in ${GROUP_MIN_SIZES[@]+"${GROUP_MIN_SIZES[@]}"}; do
+        for fraction in "${FRACTIONS[@]}"; do
+            run_random_multi "$scenario" "$min_size" "$fraction"
+        done
     done
     wait_for_all_pathways
     if [[ "$PATHWAY_FAILURES" -ne 0 ]]; then
@@ -200,8 +227,11 @@ if [[ -n "${SLURM_JOB_ID:-}" ]]; then
     fi
 fi
 
-# Usage: run_all_paths.sh --scenario NAME [--populations "POP1 POP2 ..."] [--config FILE] [--fractions "F1 F2 ..."] [--no-remove-population]
-# Populations default to the keys under `individuals` of the scenario in the stdpopsim config.
+# Usage: run_all_paths.sh --scenario NAME [--populations "POP1 POP2 ..."] [--config FILE] [--fractions "F1 F2 ..."]
+#        [--no-remove-population] [--random-only] [--no-per-population] [--group-min-sizes "N1 N2 ..."]
+# Populations default to the fitted populations of the scenario in the stdpopsim config.
+# --group-min-sizes adds one random_multi pathway per size and fraction that thins all populations
+# with at least N individuals simultaneously (0 = every population).
 SCENARIO=""
 POPULATIONS=""
 CONFIG="conf/parameters/stdpopsim.yml"
@@ -212,15 +242,18 @@ while (( $# > 0 )); do
         --config) CONFIG="$2"; shift 2 ;;
         --fractions) read -r -a FRACTIONS <<< "$2"; shift 2 ;;
         --no-remove-population) RUN_REMOVE_POPULATION=0; shift ;;
+        --random-only) RUN_NONRANDOM=0; RUN_REMOVE_POPULATION=0; shift ;;
+        --no-per-population) RUN_PER_POPULATION=0; shift ;;
+        --group-min-sizes) read -r -a GROUP_MIN_SIZES <<< "$2"; shift 2 ;;
         *) echo "Unknown argument: $1" >&2; exit 1 ;;
     esac
 done
 if [[ -z "$SCENARIO" ]]; then
-    echo "Usage: $0 --scenario NAME [--populations \"POP1 POP2\"] [--config FILE] [--fractions "F1 F2 ..."] [--no-remove-population]" >&2
+    echo "Usage: $0 --scenario NAME [--populations \"POP1 POP2\"] [--config FILE] [--fractions \"F1 F2 ...\"] [--no-remove-population] [--random-only] [--no-per-population] [--group-min-sizes \"N1 N2 ...\"]" >&2
     exit 1
 fi
 if [[ -z "$POPULATIONS" ]]; then
-    POPULATIONS="$(uv run python -c "import sys,yaml; print(' '.join(yaml.safe_load(open(sys.argv[1]))[sys.argv[2]]['individuals']))" "$CONFIG" "$SCENARIO")"
+    POPULATIONS="$(PYTHONPATH=src uv run python -m pipeline.common --config "$CONFIG" --scenario "$SCENARIO")"
 fi
 read -r -a POPULATION_LIST <<< "$POPULATIONS"
 

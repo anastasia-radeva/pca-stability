@@ -376,6 +376,7 @@ def _run_resample(
                         keep_fractions=parse_keep_fractions(args.keep_fractions),
                         population=args.population,
                         removal_fraction=args.removal_fraction,
+                        min_population_size=args.min_population_size,
                         seed=args.seed + resample_index,
                         resample_name=replicate_name,
                         timestamp=args.timestamp,
@@ -508,6 +509,8 @@ def _scenario_settings(args: argparse.Namespace) -> dict:
     return {
         "bootstrap_sizes": scenario.get("bootstrap_sizes"),
         "holdout_count": scenario.get("holdout_count"),
+        "proportional": scenario.get("bootstrap_mode") == "proportional",
+        "external_data": preprocess.is_eigenstrat_scenario(scenario),
     }
 
 
@@ -555,6 +558,7 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
                     timestamp=args.timestamp,
                     resample_index=index,
                     population_sizes=settings["bootstrap_sizes"],
+                    proportional=settings["proportional"],
                 )
                 if not _resample_is_healthy(result.dataset_dir):
                     raise ValueError(f"Recreated resample is still incomplete: {result.dataset_dir}")
@@ -562,18 +566,21 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
             resample_dirs.append(resample_dir)
         LOGGER.info("Reusing %d healthy resamples from %s", len(resample_dirs), resample_root)
     else:
-        LOGGER.info("[1/7] Simulating scenario")
-        outputs.append(
-            simulate.run_scenario(
-                args.scenario,
-                config_path=args.stdpopsim_config,
-                output_root=data_root / "01_simulated",
-                seed=args.seed,
-                cache_dir=args.cache_dir,
-                dry_run=args.dry_run,
-                timestamp=args.timestamp,
+        if settings["external_data"]:
+            LOGGER.info("[1/7] Skipping simulation: scenario uses external EIGENSTRAT data")
+        else:
+            LOGGER.info("[1/7] Simulating scenario")
+            outputs.append(
+                simulate.run_scenario(
+                    args.scenario,
+                    config_path=args.stdpopsim_config,
+                    output_root=data_root / "01_simulated",
+                    seed=args.seed,
+                    cache_dir=args.cache_dir,
+                    dry_run=args.dry_run,
+                    timestamp=args.timestamp,
+                )
             )
-        )
         LOGGER.info("[2/7] Preprocessing simulation data")
         outputs.append(
             preprocess.preprocess_scenario(
@@ -596,6 +603,7 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
             dry_run=args.dry_run,
             timestamp=args.timestamp,
             population_sizes=settings["bootstrap_sizes"],
+            proportional=settings["proportional"],
         )
         resample_dirs = [result.dataset_dir for result in resampled_results]
         outputs.extend(resample_dirs)
@@ -717,6 +725,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--population")
     parser.add_argument("--keep-fractions")
     parser.add_argument("--removal-fraction", type=float)
+    parser.add_argument(
+        "--min-population-size",
+        type=int,
+        help="random_multi only: thin every population with at least this many individuals (0 = all).",
+    )
     parser.add_argument("--pc-count", type=int, default=2)
     parser.add_argument("--tw-alpha", type=float, default=0.05)
     parser.add_argument("--variance-threshold", type=float, default=0.8)

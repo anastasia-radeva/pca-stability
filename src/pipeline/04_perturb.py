@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import shutil
 import time
@@ -43,6 +44,7 @@ DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "data" / "04_perturbed"
 DEFAULT_BASELINE_PCA_ROOT = PROJECT_ROOT / "data" / "05_pca"
 
 PROJECTED_SUFFIX = "_holdout"
+MULTI_MIN_KEEP = 3
 
 
 @dataclass(frozen=True)
@@ -135,6 +137,12 @@ def mahalanobis_scores(frame, pc_columns: list[str], population_column: str = "p
     return scores
 
 
+def _keep_count(size: int, removal_fraction: float) -> int:
+    """Individuals to keep: removal is floored, so 40% of 2 removes 0."""
+    # Round first to avoid float artefacts such as 10 * 0.3 -> 3.0000000000000004.
+    return math.ceil(round(size * (1.0 - removal_fraction), 9))
+
+
 def select_population_records(
     records: list[IndividualRecord],
     *,
@@ -142,6 +150,7 @@ def select_population_records(
     keep_fractions=None,
     population: str | None = None,
     removal_fraction: float | None = None,
+    min_population_size: int | None = None,
     seed: int = 1,
     baseline_pca_root: str | Path = DEFAULT_BASELINE_PCA_ROOT,
     scenario: str | None = None,
@@ -165,7 +174,7 @@ def select_population_records(
             raise ValueError("random perturbation requires --removal-fraction.")
         if not 0.0 < removal_fraction <= 1.0:
             raise ValueError("removal_fraction must be in (0, 1].")
-        keep_count = round(len(grouped[population]) * (1.0 - removal_fraction))
+        keep_count = _keep_count(len(grouped[population]), removal_fraction)
         retained_indices = [
             index
             for pop, indices in grouped.items()
@@ -178,6 +187,33 @@ def select_population_records(
         )
         retained = [records[index] for index in retained_indices]
         retained_set = set(retained_indices)
+        removed = [record for i, record in enumerate(records) if i not in retained_set]
+        return retained_indices, retained, removed
+
+    if perturbation == "random_multi":
+        if removal_fraction is None:
+            raise ValueError("random_multi perturbation requires --removal-fraction.")
+        if not 0.0 < removal_fraction < 1.0:
+            raise ValueError("removal_fraction must be in (0, 1).")
+        # Every population with at least `min_population_size` individuals in
+        # this resample is thinned at once; 0 targets all populations.
+        threshold = int(min_population_size or 0)
+        targets = [pop for pop in populations if len(grouped[pop]) >= threshold]
+        if not targets:
+            raise ValueError(f"No population has at least {threshold} individuals.")
+        retained_set = {
+            index for pop, indices in grouped.items() if pop not in targets for index in indices
+        }
+        for pop in targets:
+            size = len(grouped[pop])
+            # Keep three so a population stays usable for per-population covariances.
+            keep_count = min(size, max(MULTI_MIN_KEEP, _keep_count(size, removal_fraction)))
+            retained_set.update(rng.sample(grouped[pop], k=keep_count))
+        retained_set.update(
+            index for index, record in enumerate(records) if split_projected_population(record.population)[1]
+        )
+        retained_indices = sorted(retained_set)
+        retained = [records[index] for index in retained_indices]
         removed = [record for i, record in enumerate(records) if i not in retained_set]
         return retained_indices, retained, removed
 
@@ -240,7 +276,7 @@ def select_population_records(
         return retained_indices, retained, removed
 
     raise ValueError(
-        "Unsupported perturbation. Expected one of: random, random_disbalance, non_random, non-random, quantile, remove_population, extreme."
+        "Unsupported perturbation. Expected one of: random, random_disbalance, random_multi, non_random, non-random, quantile, remove_population, extreme."
     )
 
 
@@ -262,6 +298,7 @@ def perturb_dataset(
     keep_fractions=None,
     population: str | None = None,
     removal_fraction: float | None = None,
+    min_population_size: int | None = None,
     seed: int = 1,
     dry_run: bool = False,
     resample_name: str | None = None,
@@ -291,6 +328,7 @@ def perturb_dataset(
             scenario=scenario,
             resample_name=resample_name,
             removal_fraction=removal_fraction,
+            min_population_size=min_population_size,
             timestamp=timestamp,
         )
 
@@ -352,6 +390,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--removal-fraction", type=float, help="Fraction to remove from the target population (0.1-0.9).")
     parser.add_argument("--population", help="Population to remove for the extreme perturbation mode.")
     parser.add_argument(
+        "--min-population-size",
+        type=int,
+        help="random_multi only: thin every population with at least this many individuals (0 = all).",
+    )
+    parser.add_argument(
         "--keep-fractions",
         help="JSON-like mapping or list of fractions used by the random and non-random perturbation modes.",
     )
@@ -392,6 +435,7 @@ def main() -> None:
             seed=args.seed,
             resample_name=args.resample_name,
             removal_fraction=args.removal_fraction,
+            min_population_size=args.min_population_size,
             dry_run=args.dry_run,
             timestamp=args.timestamp,
         ).dataset_dir

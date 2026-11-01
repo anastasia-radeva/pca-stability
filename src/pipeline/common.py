@@ -128,6 +128,28 @@ def configure_stage_logging(
     return log_path
 
 
+def list_scenario_populations(scenario_name: str, config_path: str | Path) -> list[str]:
+    """Return the fitted (reference) populations of a scenario.
+
+    Imported lazily because ``pipeline.preprocess`` imports this module.
+    """
+    from pipeline import preprocess
+
+    scenario = preprocess.get_scenario(scenario_name, str(config_path))
+    return preprocess.list_reference_populations(scenario)
+
+
+def _scenario_populations_main() -> None:
+    parser = argparse.ArgumentParser(description="Print the fitted populations of a scenario.")
+    parser.add_argument("--scenario", required=True)
+    parser.add_argument(
+        "--config",
+        default=str(Path(__file__).resolve().parents[2] / "conf" / "parameters" / "stdpopsim.yml"),
+    )
+    args = parser.parse_args()
+    print(" ".join(list_scenario_populations(args.scenario, args.config)))
+
+
 def parse_evec(evec_path: str | Path) -> tuple[np.ndarray, pd.DataFrame]:
     """Parse a smartpca .evec file into eigenvalues and labeled coordinates."""
 
@@ -267,3 +289,7 @@ def ensure_population_file(
     if selected_populations is None:
         selected_populations = sorted({record.population for record in read_individual_records(ind_path)})
     return write_population_file(selected_populations, destination)
+
+
+if __name__ == "__main__":
+    _scenario_populations_main()

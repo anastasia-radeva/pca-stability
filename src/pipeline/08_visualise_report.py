@@ -342,7 +342,7 @@ def _metric_scope(frame: pd.DataFrame) -> dict[str, str]:
     return scope
 
 
-EUCLIDEAN_SCALE_GROUPS = (
+SHARED_SCALE_GROUPS = (
     (
         "Projected-sample Euclidean distance (PC1-PC2)",
         "Projected-sample Weighted Euclidean distance (PC1-PC2)",
@@ -356,13 +356,18 @@ EUCLIDEAN_SCALE_GROUPS = (
         "Projection Euclidean source-population accuracy (PC1-PC2)",
         "Projection Weighted Euclidean source-population accuracy (PC1-PC2)",
     ),
+    (
+        "Smallest principal angle",
+        "Average principal angle",
+        "Largest principal angle",
+    ),
 )
 
 
 def _scale_group(metric: str) -> tuple[str, ...]:
     """Metric variants that must share one y-axis range across populations."""
 
-    for group in EUCLIDEAN_SCALE_GROUPS:
+    for group in SHARED_SCALE_GROUPS:
         if metric in group:
             return group
     return ()
@@ -371,8 +376,8 @@ def _scale_group(metric: str) -> tuple[str, ...]:
 def _shared_y_limits(frame: pd.DataFrame) -> dict[tuple[str, str], tuple[float, float]]:
     """Return common metric/feature limits across every population and mode.
 
-    Metrics listed in EUCLIDEAN_SCALE_GROUPS share one range across all
-    target populations so they are directly comparable.
+    Metrics listed in SHARED_SCALE_GROUPS share one range across all
+    target populations and modes so they are directly comparable.
     """
 
     limits: dict[tuple[str, str], tuple[float, float]] = {}

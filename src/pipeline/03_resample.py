@@ -69,12 +69,14 @@ def _stratified_bootstrap_indices(
     rng: random.Random,
     grouped_indices: dict[str, list[int]],
     population_sizes: dict[str, int] | None = None,
+    proportional: bool = False,
 ) -> tuple[list[int], dict[str, int]]:
     if not grouped_indices:
         raise ValueError("Cannot bootstrap an empty dataset.")
 
     # By default every population is resampled to the size of the smallest one;
     # `population_sizes` overrides this per population (e.g. an oversized YRI).
+    # With `proportional`, every population keeps its own size instead.
     default_count = min(len(indices) for indices in grouped_indices.values())
     if default_count < 1:
         raise ValueError("Cannot bootstrap an empty population.")
@@ -87,7 +89,10 @@ def _stratified_bootstrap_indices(
     selection_counts: dict[str, int] = {}
     for population in sorted(grouped_indices):
         indices = grouped_indices[population]
-        per_population_count = population_sizes.get(population, default_count)
+        per_population_count = population_sizes.get(
+            population,
+            len(indices) if proportional else default_count,
+        )
         if per_population_count < 1:
             raise ValueError(f"bootstrap size for {population} must be at least 1.")
         sampled = [indices[rng.randrange(len(indices))] for _ in range(per_population_count)]
@@ -109,6 +114,7 @@ def _write_resampled_dataset_to_dir(
     dry_run: bool = False,
     timestamp: str | None = None,
     population_sizes: dict[str, int] | None = None,
+    proportional: bool = False,
 ) -> ResampledDataset:
     geno_in, snp_in, ind_in, poplist_in = load_preprocessed_inputs(
         scenario,
@@ -130,6 +136,7 @@ def _write_resampled_dataset_to_dir(
         rng,
         grouped_reference_positions,
         population_sizes,
+        proportional=proportional,
     )
     bootstrapped_records = _bootstrap_individual_records(
         reference_records,
@@ -198,6 +205,7 @@ def write_resampled_dataset(
     timestamp: str | None = None,
     resample_index: int = 1,
     population_sizes: dict[str, int] | None = None,
+    proportional: bool = False,
 ) -> ResampledDataset:
     if resample_index < 1:
         raise ValueError("resample_index must be at least 1.")
@@ -213,6 +221,7 @@ def write_resampled_dataset(
         dry_run=dry_run,
         timestamp=timestamp,
         population_sizes=population_sizes,
+        proportional=proportional,
     )
     return result
 
@@ -227,6 +236,7 @@ def write_resampled_datasets(
     dry_run: bool = False,
     timestamp: str | None = None,
     population_sizes: dict[str, int] | None = None,
+    proportional: bool = False,
 ) -> list[ResampledDataset]:
     if count < 1:
         raise ValueError("--count must be at least 1.")
@@ -248,6 +258,7 @@ def write_resampled_datasets(
                 dry_run=dry_run,
                 timestamp=timestamp,
                 population_sizes=population_sizes,
+                proportional=proportional,
             )
         )
         LOGGER.info("Resample %d/%d written: %s", index, count, output_dir)

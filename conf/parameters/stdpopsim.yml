@@ -126,3 +126,15 @@ AncientEurope_4A21_chr22:
     NEO: "#7f7f7f"
     Bronze: "#17becf"
   seed: 1
+
+# Real data: PCA fitted on modern individuals, ancient individuals only projected.
+# The first `projected_individuals` rows of the .ind are the ancient samples, labelled with
+# their modern equivalent ("None" for outgroups; those are never scored for accuracy).
+# Modern populations below `min_population_size` are dropped before fitting.
+Apoikia_ModernPCA_AncientProjection:
+  source: eigenstrat
+  eigenstrat_prefix: data/01_simulated/Apoikia/Present_study_PLUS_PUBLIC_ANCIENT_AND_MODERN/apoikia.1240K.ANCIENT.HO.MODERN.labelled
+  projected_individuals: 691
+  min_population_size: 1
+  bootstrap_mode: proportional
+  seed: 1
