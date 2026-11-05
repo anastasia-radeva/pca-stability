@@ -4,7 +4,6 @@ import argparse
 from contextlib import contextmanager
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime
-import fcntl
 import json
 import logging
 import multiprocessing
@@ -67,13 +66,26 @@ def _write_aggregate_metrics(
 
 @contextmanager
 def _exclusive_file_lock(lock_path: Path):
+    # flock fails with EIO on this NFS mount, so use an atomic O_EXCL lock file instead.
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+    stale_after_seconds = 3600
+    while True:
         try:
-            yield
-        finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock_path.stat().st_mtime > stale_after_seconds:
+                    lock_path.unlink(missing_ok=True)
+                    continue
+            except FileNotFoundError:
+                continue
+            time.sleep(0.2)
+    try:
+        os.close(fd)
+        yield
+    finally:
+        lock_path.unlink(missing_ok=True)
 
 
 def _write_aggregate_metrics_once(
