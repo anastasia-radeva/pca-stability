@@ -16,6 +16,7 @@ import pandas as pd
 import yaml
 
 try:
+    from . import report as report_stage
     from .common import (
         DEFAULT_PGF_TEX_SYSTEM,
         LOGGER,
@@ -26,6 +27,7 @@ try:
     )
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from pipeline import report as report_stage
     from pipeline.common import (
         DEFAULT_PGF_TEX_SYSTEM,
         LOGGER,
@@ -195,10 +197,13 @@ def discover_report_paths(
 
 def load_report_summaries(
     reports: list[ReportInput],
+    *,
+    metrics_root: str | Path = report_stage.DEFAULT_METRICS_ROOT,
 ) -> pd.DataFrame:
     """Read metric summaries and attach their test results."""
 
     frames: list[pd.DataFrame] = []
+    baselines: dict[tuple[str, str], report_stage.ScenarioMetrics] = {}
     for report in reports:
         frame = pd.read_csv(report.summary_path, sep="\t")
         missing = set(SUMMARY_COLUMNS).difference(frame.columns)
@@ -207,6 +212,8 @@ def load_report_summaries(
                 f"Stage 07 table {report.summary_path} is missing columns: {sorted(missing)}"
             )
         frame = frame.copy()
+        if "rank_biserial" not in frame:
+            frame["rank_biserial"] = np.nan
         frame["feature"] = frame["feature"].fillna("all").astype(str)
         frame["_copy_index"] = frame.groupby(["metric", "feature"], sort=False).cumcount()
         frame["_condition"] = np.where(frame["_copy_index"] == 0, "baseline", "perturbed")
@@ -216,7 +223,7 @@ def load_report_summaries(
         frame["fraction"] = report.fraction
         numeric_columns = (
             "mean", "q025", "q975", "mean_difference_vs_baseline",
-            "p_value", "n_resamples", "paired_n",
+            "p_value", "rank_biserial", "n_resamples", "paired_n",
         )
         for column in numeric_columns:
             frame[column] = pd.to_numeric(frame[column], errors="coerce")
@@ -230,7 +237,10 @@ def load_report_summaries(
                 )
             tests["feature"] = tests["feature"].fillna("all").astype(str)
             tests["p_value"] = pd.to_numeric(tests["p_value"], errors="coerce")
-            tests = tests[["metric", "feature", "p_value"]].drop_duplicates(
+            if "rank_biserial" not in tests:
+                tests["rank_biserial"] = np.nan
+            tests["rank_biserial"] = pd.to_numeric(tests["rank_biserial"], errors="coerce")
+            tests = tests[["metric", "feature", "p_value", "rank_biserial"]].drop_duplicates(
                 ["metric", "feature"]
             )
             frame = frame.merge(
@@ -240,7 +250,69 @@ def load_report_summaries(
                 suffixes=("", "_test"),
             )
             frame["p_value"] = frame["p_value_test"].combine_first(frame["p_value"])
-            frame = frame.drop(columns=["p_value_test"])
+            frame["rank_biserial"] = frame["rank_biserial_test"].combine_first(frame["rank_biserial"])
+            frame = frame.drop(columns=["p_value_test", "rank_biserial_test"])
+        missing_effects = (
+            (frame["_condition"] == "perturbed")
+            & frame["kind"].isin(["scalar", "grouped_scalar"])
+            & frame["p_value"].notna()
+            & frame["rank_biserial"].isna()
+        )
+        if missing_effects.any():
+            timestamp = report.summary_path.parent.name
+            baseline_name = str(frame.loc[missing_effects, "baseline"].iloc[0])
+            scenario_name = str(frame.loc[missing_effects, "scenario"].iloc[0])
+            baseline_path = report_stage.resolve_aggregate_path(
+                baseline_name, metrics_root=metrics_root, timestamp=timestamp,
+            )
+            scenario_path = report_stage.resolve_aggregate_path(
+                scenario_name, metrics_root=metrics_root,
+                perturbation=report.label, timestamp=timestamp,
+            )
+            if baseline_path.is_file() and scenario_path.is_file():
+                key = (baseline_name, timestamp)
+                if key not in baselines:
+                    baselines[key] = report_stage.load_scenario_metrics(
+                        baseline_name, metrics_root=metrics_root, timestamp=timestamp,
+                    )
+                scenario = report_stage.load_scenario_metrics(
+                    scenario_name, metrics_root=metrics_root,
+                    perturbation=report.label, timestamp=timestamp,
+                )
+                comparisons = report_stage.compare_to_baseline(baselines[key], [scenario])
+                features = (
+                    comparisons["feature"].fillna("all").astype(str)
+                    if "feature" in comparisons
+                    else pd.Series("all", index=comparisons.index)
+                )
+                for index in frame.index[missing_effects]:
+                    row = frame.loc[index]
+                    match = comparisons[
+                        (comparisons["metric"] == row["metric"]) & (features == row["feature"])
+                    ]
+                    if not match.empty:
+                        result = match.iloc[0]
+                        if (
+                            pd.notna(result["p_value"])
+                            and np.isclose(result["p_value"], row["p_value"], rtol=1e-8, atol=0)
+                            and (pd.isna(row["paired_n"]) or result["n_pairs"] == row["paired_n"])
+                            and (
+                                pd.isna(row["mean_difference_vs_baseline"])
+                                or np.isclose(result["statistic"], row["mean_difference_vs_baseline"])
+                            )
+                            and (
+                                pd.isna(row["wilcoxon_statistic"])
+                                or np.isclose(result["test_statistic"], row["wilcoxon_statistic"])
+                            )
+                        ):
+                            frame.at[index, "rank_biserial"] = result.get("rank_biserial")
+            still_missing = missing_effects & frame["rank_biserial"].isna()
+            if still_missing.any():
+                LOGGER.warning(
+                    "Could not recover rank-biserial effect sizes for %d results in %s; "
+                    "matching stage-06 per-resample metrics are required.",
+                    int(still_missing.sum()), report.summary_path,
+                )
         frames.append(frame)
     return pd.concat(frames, ignore_index=True)
 
@@ -395,7 +467,7 @@ def _shared_y_limits(frame: pd.DataFrame) -> dict[tuple[str, str], tuple[float, 
         low, high = float(values.min()), float(values.max())
         span = high - low
         padding = span * 0.08 if span > 0 else max(abs(low) * 0.08, 0.08)
-        limits[(str(metric), str(feature))] = (low - padding, high + padding)
+        limits[(str(metric), str(feature))] = (low - padding, high + 3 * padding)
     return limits
 
 
@@ -492,8 +564,10 @@ def _plot_metric(
             label="95% resample interval",
         )
     has_test_results = False
-    for x, y, p_value in zip(x_values, means, selected["p_value"], strict=True):
-        if x == 0 or pd.isna(p_value):
+    for x, y, fraction, p_value, effect in zip(
+        x_values, means, selected["fraction"], selected["p_value"], selected["rank_biserial"], strict=True
+    ):
+        if fraction == 0 or pd.isna(p_value) or not np.isfinite(y):
             continue
         has_test_results = True
         if p_value < 0.001:
@@ -514,6 +588,17 @@ def _plot_metric(
             rotation=90 if vertical_markers else 0,
             fontsize=11 * PLOT_FONT_SCALE,
         )
+        if pd.notna(effect):
+            ax.annotate(
+                f"r={effect:+.2f}",
+                (x, y),
+                xytext=(0, 36 if vertical_markers else 23),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                rotation=90 if vertical_markers else 0,
+                fontsize=8 * PLOT_FONT_SCALE,
+            )
     if y_limits is not None:
         ax.set_ylim(*y_limits)
     if size_axis is None:
@@ -538,6 +623,8 @@ def _plot_metric(
         legend_title = (
             r"$^{\ast}p < 0.05;\quad ^{\ast\ast}p < 0.01;\quad "
             r"^{\ast\ast\ast}p < 0.001;\quad \mathrm{ns:\ not\ significant}$"
+            "\n"
+            r"$r$: paired rank-biserial correlation (perturbed $-$ baseline)"
         )
     fig.legend(
         loc="outside lower center",
@@ -574,6 +661,7 @@ def build_visualisation_report(
     report_root: str | Path = DEFAULT_REPORT_ROOT,
     output_root: str | Path = DEFAULT_OUTPUT_ROOT,
     config_path: str | Path = DEFAULT_SCENARIO_CONFIG,
+    metrics_root: str | Path = report_stage.DEFAULT_METRICS_ROOT,
     tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
     size_axis: int | None = None,
     fine_grained: bool = False,
@@ -592,7 +680,7 @@ def build_visualisation_report(
         reports = [
             report for report in reports if abs(report.fraction * 10 - round(report.fraction * 10)) < 1e-6
         ]
-    summary = load_report_summaries(reports)
+    summary = load_report_summaries(reports, metrics_root=metrics_root)
     plot_frame = build_plot_frame(summary, populations)
     y_limits = _shared_y_limits(plot_frame)
     population_colors = load_population_colors(scenario, config_path)
@@ -671,6 +759,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT))
     parser.add_argument(
+        "--metrics-root",
+        default=str(report_stage.DEFAULT_METRICS_ROOT),
+        help="Stage-06 metrics used to recover effect sizes from older reports.",
+    )
+    parser.add_argument(
         "--config",
         default=str(DEFAULT_SCENARIO_CONFIG),
         help="Scenario configuration containing population colors.",
@@ -708,6 +801,7 @@ def main() -> None:
         report_root=args.report_root,
         output_root=args.output_root,
         config_path=args.config,
+        metrics_root=args.metrics_root,
         tex_system=args.tex_system,
         size_axis=args.size_axis,
         fine_grained=args.fine_grained,

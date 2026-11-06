@@ -15,7 +15,7 @@ try:
     from .common import LOGGER, add_logging_arguments, configure_stage_logging
 except ImportError:
     from common import LOGGER, add_logging_arguments, configure_stage_logging
-from scipy.stats import ks_2samp, wilcoxon
+from scipy.stats import ks_2samp, rankdata, wilcoxon
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -225,13 +225,22 @@ def aggregate_record_frames(records: list[dict], *, value_column: str, group_col
     return frame[["feature", value_column]].rename(columns={value_column: "value"})
 
 
-def extract_metric_frame(payload: dict, spec: dict) -> pd.DataFrame:
+def _load_replicate_metrics(path: str | Path, cache: dict[Path, dict] | None) -> dict:
+    path = Path(path)
+    if cache is None:
+        return load_json(path)
+    if path not in cache:
+        cache[path] = load_json(path)
+    return cache[path]
+
+
+def extract_metric_frame(payload: dict, spec: dict, cache: dict[Path, dict] | None = None) -> pd.DataFrame:
     rows: list[pd.DataFrame] = []
     for replicate in payload.get("summary", {}).get("replicates", []):
         metrics_path = replicate.get("metrics_path")
         if not metrics_path or not Path(metrics_path).exists():
             continue
-        metrics = load_json(metrics_path)
+        metrics = _load_replicate_metrics(metrics_path, cache)
         source = extract_nested(metrics, spec["source"])
         if isinstance(source, dict) and "records" in source:
             source = source["records"]
@@ -252,13 +261,13 @@ def extract_metric_frame(payload: dict, spec: dict) -> pd.DataFrame:
     return pd.concat(rows, ignore_index=True)
 
 
-def extract_scalar_frame(payload: dict, spec: dict) -> pd.DataFrame:
+def extract_scalar_frame(payload: dict, spec: dict, cache: dict[Path, dict] | None = None) -> pd.DataFrame:
     rows: list[dict[str, object]] = []
     for replicate in payload.get("summary", {}).get("replicates", []):
         metrics_path = replicate.get("metrics_path")
         if not metrics_path or not Path(metrics_path).exists():
             continue
-        metrics = load_json(metrics_path)
+        metrics = _load_replicate_metrics(metrics_path, cache)
         value = extract_nested(metrics, spec["source"])
         if isinstance(value, list) and spec.get("value_column"):
             values = pd.to_numeric(
@@ -281,7 +290,7 @@ def extract_scalar_frame(payload: dict, spec: dict) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def extract_grouped_scalar_frame(payload: dict, spec: dict) -> pd.DataFrame:
+def extract_grouped_scalar_frame(payload: dict, spec: dict, cache: dict[Path, dict] | None = None) -> pd.DataFrame:
     """Extract one grouped scalar summary per resample."""
 
     rows: list[dict[str, object]] = []
@@ -289,7 +298,7 @@ def extract_grouped_scalar_frame(payload: dict, spec: dict) -> pd.DataFrame:
         metrics_path = replicate.get("metrics_path")
         if not metrics_path or not Path(metrics_path).exists():
             continue
-        metrics = load_json(metrics_path)
+        metrics = _load_replicate_metrics(metrics_path, cache)
         source = extract_nested(metrics, spec["source"])
         if isinstance(source, dict) and "records" in source:
             source = source["records"]
@@ -330,13 +339,14 @@ def load_scenario_metrics(
     if not aggregate_path.exists():
         raise ValueError(f"Missing aggregate metrics for scenario '{scenario}': {aggregate_path}")
     payload = load_json(aggregate_path)
+    cache: dict[Path, dict] = {}
     replicate_frames = {
         spec["name"]: (
-            extract_scalar_frame(payload, spec)
+            extract_scalar_frame(payload, spec, cache)
             if spec["kind"] == "scalar"
-            else extract_grouped_scalar_frame(payload, spec)
+            else extract_grouped_scalar_frame(payload, spec, cache)
             if spec["kind"] == "grouped_scalar"
-            else extract_metric_frame(payload, spec)
+            else extract_metric_frame(payload, spec, cache)
         )
         for spec in METRIC_SPECS
     }
@@ -406,6 +416,7 @@ def scalar_empirical_comparison(scenario_values: np.ndarray, baseline_values: np
         return {
             "statistic": None,
             "p_value": None,
+            "rank_biserial": None,
             "ci_low": None,
             "ci_high": None,
             "n_scenario": int(scenario_values.size),
@@ -415,15 +426,19 @@ def scalar_empirical_comparison(scenario_values: np.ndarray, baseline_values: np
 
     differences = scenario_values[:size] - baseline_values[:size]
     observed = float(np.mean(differences))
-    nonzero = differences[~np.isclose(differences, 0.0)]
+    nonzero = differences[differences != 0.0]
     if nonzero.size == 0:
         statistic, p_value = 0.0, 1.0
+        rank_biserial = 0.0
     else:
         result = wilcoxon(differences, alternative="two-sided", method="auto")
         statistic, p_value = float(result.statistic), float(result.pvalue)
+        ranks = rankdata(np.abs(nonzero))
+        rank_biserial = float(np.sum(ranks * np.sign(nonzero)) / np.sum(ranks))
     return {
         "statistic": observed,
         "p_value": p_value,
+        "rank_biserial": rank_biserial,
         "ci_low": None,
         "ci_high": None,
         "n_scenario": int(scenario_values.size),
@@ -600,7 +615,7 @@ def compare_to_baseline(
                         "baseline": baseline.scenario,
                         "metric": spec["label"],
                         "kind": spec["kind"],
-                        "test": "bootstrap difference in means",
+                        "test": "paired Wilcoxon signed-rank test",
                         **result,
                     }
                 )
@@ -709,6 +724,7 @@ def build_population_projection_table(
                         "mean_difference": result.get("statistic"),
                         "wilcoxon_statistic": result.get("test_statistic"),
                         "p_value": result.get("p_value"),
+                        "rank_biserial": result.get("rank_biserial"),
                     }
                 )
     return pd.DataFrame(rows)
@@ -724,8 +740,9 @@ def build_metric_summary_table(
     comparison_lookup: dict[tuple[str, str, str | None], dict[str, object]] = {}
     if not comparison_table.empty:
         for row in comparison_table.to_dict(orient="records"):
+            feature = row.get("feature")
             comparison_lookup[
-                (str(row["scenario"]), str(row["metric"]), row.get("feature"))
+                (str(row["scenario"]), str(row["metric"]), None if pd.isna(feature) else feature)
             ] = row
 
     rows: list[dict[str, object]] = []
@@ -747,9 +764,9 @@ def build_metric_summary_table(
                     else frame["value"]
                 )
                 values = pd.to_numeric(values, errors="coerce").dropna()
-                comparison = comparison_lookup.get(
-                    (scenario.scenario, spec["label"], feature),
-                    {},
+                comparison = (
+                    comparison_lookup.get((scenario.scenario, spec["label"], feature), {})
+                    if scenario is not baseline else {}
                 )
                 rows.append(
                     {
@@ -770,6 +787,7 @@ def build_metric_summary_table(
                         "mean_difference_vs_baseline": comparison.get("statistic"),
                         "wilcoxon_statistic": comparison.get("test_statistic"),
                         "p_value": comparison.get("p_value"),
+                        "rank_biserial": comparison.get("rank_biserial"),
                     }
                 )
     return pd.DataFrame(rows)
