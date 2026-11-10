@@ -157,6 +157,42 @@ def compute_centroid_distances (centroids: pd.DataFrame, pc_count: int) -> pd.Da
 
     return pd.DataFrame(rows, columns=["pop1", "pop2", "distance"])
 
+
+def compute_reference_centroid_distances(
+    centroids: pd.DataFrame, eigenvalues: list[float] | np.ndarray, pc_count: int
+) -> pd.DataFrame:
+    """Compute Euclidean and variance-weighted distances between fitted populations."""
+
+    columns = ["pop1", "pop2", "euclidean", "weighted_euclidean"]
+    if centroids.empty:
+        return pd.DataFrame(columns=columns)
+    if "population" not in centroids:
+        raise ValueError("Population centroid records must contain population labels.")
+    reference = centroids[
+        ~centroids["population"].astype(str).map(lambda value: split_projected_population(value)[1])
+    ]
+    if len(reference) < 2:
+        return pd.DataFrame(columns=columns)
+    pc_cols = pc_columns(reference, pc_count)
+    if not pc_cols:
+        raise ValueError("Population centroids do not contain PC coordinates.")
+    leading = np.asarray(eigenvalues[:len(pc_cols)], dtype=float)
+    if len(leading) != len(pc_cols) or not np.isfinite(leading).all() or (leading < 0).any() or leading.sum() <= 0:
+        raise ValueError("Valid non-negative eigenvalues with positive sum are required for centroid distances.")
+    weights = leading / leading.sum()
+    coordinates = reference[pc_cols].to_numpy(dtype=float)
+    if not np.isfinite(coordinates).all():
+        raise ValueError("Population centroid coordinates must be finite.")
+    left, right = np.triu_indices(len(reference), k=1)
+    delta = coordinates[left] - coordinates[right]
+    populations = reference["population"].astype(str).to_numpy()
+    return pd.DataFrame({
+        "pop1": populations[left],
+        "pop2": populations[right],
+        "euclidean": np.linalg.norm(delta, axis=1),
+        "weighted_euclidean": np.sqrt(np.sum(weights * delta ** 2, axis=1)),
+    }, columns=columns)
+
 # helper
 def split_projected_population(population: str, suffix: str = PROJECTED_SUFFIX) -> tuple[str, bool]:
     """Return the original population name and whether the row is projected."""
@@ -579,6 +615,9 @@ def summarise_single_result(
     explained_variance_table = compute_explained_variance(eigenvalues, max_pcs=pc_count)
     population_centroids = compute_population_centroids(frame, pc_count=pc_count)
     centroid_distance_table = compute_centroid_distances(population_centroids, pc_count=pc_count)
+    reference_centroid_distances = compute_reference_centroid_distances(
+        population_centroids, eigenvalues, pc_count
+    )
     LOGGER.info("Computing projected-sample distances")
     projected_distance_table = compute_projected_sample_distances(frame)
     projected_population_summary = summarise_projected_distances(projected_distance_table, "mahalanobis")
@@ -637,6 +676,10 @@ def summarise_single_result(
             "centroid_distances": {
                 "pair_count": int(len(centroid_distance_table)),
                 "records": dataframe_records(centroid_distance_table),
+            },
+            "reference_centroid_distances": {
+                "pair_count": int(len(reference_centroid_distances)),
+                "records": dataframe_records(reference_centroid_distances),
             },
             "explained_variance": {
                 "records": dataframe_records(explained_variance_table),

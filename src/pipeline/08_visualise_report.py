@@ -61,6 +61,14 @@ METRIC_PLOTS = {
         "{feature} population difference score",
         "population-difference",
     ),
+    "Pairwise population centroid Euclidean distance": (
+        "{feature} centroid distance (Euclidean)",
+        "centroid-pair-euclidean",
+    ),
+    "Pairwise population centroid weighted Euclidean distance": (
+        "{feature} centroid distance (weighted Euclidean)",
+        "centroid-pair-weighted-euclidean",
+    ),
     "Projected-sample Mahalanobis distance (PC1-PC2)": (
         "{feature} projections:\n Mahalanobis distance to {feature} centroid",
         "projected-mahalanobis",
@@ -102,6 +110,10 @@ METRIC_PLOTS = {
         "cumulative-variance-pc1-10",
     ),
 }
+CENTROID_PAIR_METRICS = (
+    "Pairwise population centroid Euclidean distance",
+    "Pairwise population centroid weighted Euclidean distance",
+)
 plt.rcParams.update(
     {
         "font.family": "serif",
@@ -415,6 +427,7 @@ def _metric_scope(frame: pd.DataFrame) -> dict[str, str]:
 
 
 SHARED_SCALE_GROUPS = (
+    CENTROID_PAIR_METRICS,
     (
         "Projected-sample Euclidean distance (PC1-PC2)",
         "Projected-sample Weighted Euclidean distance (PC1-PC2)",
@@ -458,6 +471,8 @@ def _shared_y_limits(frame: pd.DataFrame) -> dict[tuple[str, str], tuple[float, 
         shared = _scale_group(str(metric))
         if shared:
             group = frame[frame["metric"].isin(shared)]
+            if metric in CENTROID_PAIR_METRICS:
+                group = group[group["feature"] == feature]
         else:
             group = frame[(frame["metric"] == metric) & (frame["feature"] == feature)]
         values = group[["mean", "q025", "q975"]].to_numpy(dtype=float).ravel()
@@ -469,6 +484,33 @@ def _shared_y_limits(frame: pd.DataFrame) -> dict[tuple[str, str], tuple[float, 
         padding = span * 0.08 if span > 0 else max(abs(low) * 0.08, 0.08)
         limits[(str(metric), str(feature))] = (low - padding, high + 3 * padding)
     return limits
+
+
+def load_perturbation_scope_colors(
+    scenario: str,
+    config_path: str | Path = DEFAULT_SCENARIO_CONFIG,
+) -> dict[str, str]:
+    """Load optional colors for perturbation scopes such as `all` or `ge10`."""
+
+    with Path(config_path).open() as handle:
+        config = yaml.safe_load(handle)
+    scenario_config = config.get(scenario) if isinstance(config, dict) else None
+    if not isinstance(scenario_config, dict):
+        raise ValueError(f"Scenario '{scenario}' is missing from {config_path}.")
+
+    colors = scenario_config.get("perturbation_scope_colors") or {}
+    if not isinstance(colors, dict):
+        raise ValueError(f"Scenario '{scenario}' has an invalid perturbation_scope_colors mapping.")
+    invalid = [
+        scope
+        for scope, color in colors.items()
+        if not isinstance(color, str) or not matplotlib.colors.is_color_like(color)
+    ]
+    if invalid:
+        raise ValueError(
+            f"Scenario '{scenario}' has invalid perturbation scope colors: {', '.join(map(str, invalid))}."
+        )
+    return {str(scope): color for scope, color in colors.items()}
 
 
 def load_population_colors(
@@ -665,6 +707,7 @@ def build_visualisation_report(
     tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
     size_axis: int | None = None,
     fine_grained: bool = False,
+    centroid_distances_only: bool = False,
 ) -> Path:
     """Create perturbation plots from stage-07 report tables.
 
@@ -681,19 +724,32 @@ def build_visualisation_report(
             report for report in reports if abs(report.fraction * 10 - round(report.fraction * 10)) < 1e-6
         ]
     summary = load_report_summaries(reports, metrics_root=metrics_root)
+    if centroid_distances_only:
+        summary = summary[
+            summary["metric"].isin(CENTROID_PAIR_METRICS) & (summary["n_resamples"] > 0)
+        ].copy()
+        if summary.empty or not (summary["_condition"] == "perturbed").any():
+            raise ValueError(
+                "No pairwise centroid distance results found. Regenerate stage-07 reports "
+                "with the updated report script using the saved stage-06 metrics."
+            )
     plot_frame = build_plot_frame(summary, populations)
     y_limits = _shared_y_limits(plot_frame)
-    population_colors = load_population_colors(scenario, config_path)
+    population_colors = {
+        **load_population_colors(scenario, config_path),
+        **load_perturbation_scope_colors(scenario, config_path),
+    }
     missing_colors = sorted(set(populations).difference(population_colors))
     if missing_colors:
         raise ValueError(
-            f"Missing configured colors for perturbed populations in '{scenario}': "
+            f"Missing configured colors for perturbation targets in '{scenario}': "
             f"{', '.join(missing_colors)}."
         )
 
-    output_dir = Path(output_root) / scenario / (
-        f"{timestamp}_size" if size_axis is not None else f"{timestamp}_fine" if fine_grained else timestamp
-    )
+    output_name = f"{timestamp}_size" if size_axis is not None else f"{timestamp}_fine" if fine_grained else timestamp
+    if centroid_distances_only:
+        output_name += "_centroid_distances"
+    output_dir = Path(output_root) / scenario / output_name
     output_dir.mkdir(parents=True, exist_ok=True)
     summary.to_csv(output_dir / "stage07_metric_summary.tsv", sep="\t", index=False)
     plot_frame.to_csv(output_dir / "plot_data.tsv", sep="\t", index=False)
@@ -705,6 +761,13 @@ def build_visualisation_report(
         for population in populations:
             for feature in features:
                 for perturbation in PERTURBATION_KINDS:
+                    if centroid_distances_only and not (
+                        (metric_frame["feature"] == feature)
+                        & (metric_frame["population"] == population)
+                        & (metric_frame["perturbation"] == perturbation)
+                        & (metric_frame["_condition"] == "perturbed")
+                    ).any():
+                        continue
                     plot_dir = output_dir / population / perturbation
                     if metric == "Cumulative explained variance by first 10 PCs":
                         for pattern in (
@@ -781,6 +844,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Plot against the remaining number of individuals (log scale) instead of the removed "
         "fraction, for a population that started with N individuals; writes to <timestamp>_size.",
     )
+    parser.add_argument(
+        "--centroid-distances-only",
+        action="store_true",
+        help="Plot only pairwise reference-population centroid distances in a separate output directory.",
+    )
     add_pgf_arguments(parser)
     add_logging_arguments(parser)
     return parser
@@ -805,6 +873,7 @@ def main() -> None:
         tex_system=args.tex_system,
         size_axis=args.size_axis,
         fine_grained=args.fine_grained,
+        centroid_distances_only=args.centroid_distances_only,
     )
     print(output_dir)
 

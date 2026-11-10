@@ -13,7 +13,10 @@ import pandas as pd
 
 try:
     from .common import LOGGER, add_logging_arguments, configure_stage_logging
+    from . import metrics as metrics_stage
 except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from pipeline import metrics as metrics_stage
     from common import LOGGER, add_logging_arguments, configure_stage_logging
 from scipy.stats import ks_2samp, rankdata, wilcoxon
 
@@ -67,6 +70,22 @@ METRIC_SPECS = (
         "kind": "scalar",
         "source": "single_result_metrics.centroid_distances.records",
         "value_column": "distance",
+    },
+    {
+        "name": "pairwise_centroid_euclidean",
+        "label": "Pairwise population centroid Euclidean distance",
+        "kind": "grouped_scalar",
+        "source": "single_result_metrics.reference_centroid_distances.records",
+        "value_column": "euclidean",
+        "group_column": ("pop1", "pop2"),
+    },
+    {
+        "name": "pairwise_centroid_weighted_euclidean",
+        "label": "Pairwise population centroid weighted Euclidean distance",
+        "kind": "grouped_scalar",
+        "source": "single_result_metrics.reference_centroid_distances.records",
+        "value_column": "weighted_euclidean",
+        "group_column": ("pop1", "pop2"),
     },
     {
         "name": "population_difference_scores",
@@ -205,6 +224,27 @@ def extract_nested(source: dict, path: str) -> object | None:
     return value
 
 
+def metric_source(metrics: dict, spec: dict) -> object | None:
+    source = extract_nested(metrics, spec["source"])
+    if source is not None or spec["source"] != "single_result_metrics.reference_centroid_distances.records":
+        return source
+    centroids = extract_nested(metrics, "single_result_metrics.population_centroids.records")
+    if not isinstance(centroids, list) or not centroids:
+        return None
+    eigenvalues = extract_nested(metrics, "single_result_metrics.eigenvalues.reported_eigenvalues")
+    if not isinstance(eigenvalues, list):
+        raise ValueError("Saved centroid records require eigenvalues to recover pairwise distances.")
+    frame = pd.DataFrame(centroids)
+    pc_count = extract_nested(metrics, "parameters.pc_count")
+    if not isinstance(pc_count, int):
+        pc_count = len([column for column in frame.columns if column.startswith("PC")])
+    records = metrics_stage.dataframe_records(
+        metrics_stage.compute_reference_centroid_distances(frame, eigenvalues, pc_count)
+    )
+    metrics["single_result_metrics"]["reference_centroid_distances"] = {"records": records}
+    return records
+
+
 def aggregate_record_frames(records: list[dict], *, value_column: str, group_column) -> pd.DataFrame:
     frame = pd.DataFrame(records)
     if frame.empty or value_column not in frame:
@@ -241,7 +281,7 @@ def extract_metric_frame(payload: dict, spec: dict, cache: dict[Path, dict] | No
         if not metrics_path or not Path(metrics_path).exists():
             continue
         metrics = _load_replicate_metrics(metrics_path, cache)
-        source = extract_nested(metrics, spec["source"])
+        source = metric_source(metrics, spec)
         if isinstance(source, dict) and "records" in source:
             source = source["records"]
         if not isinstance(source, list):
@@ -299,7 +339,7 @@ def extract_grouped_scalar_frame(payload: dict, spec: dict, cache: dict[Path, di
         if not metrics_path or not Path(metrics_path).exists():
             continue
         metrics = _load_replicate_metrics(metrics_path, cache)
-        source = extract_nested(metrics, spec["source"])
+        source = metric_source(metrics, spec)
         if isinstance(source, dict) and "records" in source:
             source = source["records"]
         if not isinstance(source, list):
@@ -355,7 +395,7 @@ def load_scenario_metrics(
     original_metrics = load_json(original_path) if original_path and Path(original_path).exists() else payload.get("original_metrics")
     if isinstance(original_metrics, dict):
         for spec in METRIC_SPECS:
-            source = extract_nested(original_metrics, spec["source"])
+            source = metric_source(original_metrics, spec)
             if isinstance(source, dict) and "records" in source:
                 source = source["records"]
             if not isinstance(source, list):
