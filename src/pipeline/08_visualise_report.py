@@ -17,23 +17,27 @@ import yaml
 
 try:
     from . import report as report_stage
+    from . import metrics as metrics_stage
     from .common import (
         DEFAULT_PGF_TEX_SYSTEM,
         LOGGER,
         add_logging_arguments,
         add_pgf_arguments,
         configure_stage_logging,
+        parse_evec,
         save_pgf_figure,
     )
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from pipeline import report as report_stage
+    from pipeline import metrics as metrics_stage
     from pipeline.common import (
         DEFAULT_PGF_TEX_SYSTEM,
         LOGGER,
         add_logging_arguments,
         add_pgf_arguments,
         configure_stage_logging,
+        parse_evec,
         save_pgf_figure,
     )
 
@@ -41,6 +45,7 @@ except ImportError:
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REPORT_ROOT = PROJECT_ROOT / "data" / "07_report"
 DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "data" / "08_visualise_report"
+DEFAULT_PCA_ROOT = PROJECT_ROOT / "data" / "05_pca"
 DEFAULT_SCENARIO_CONFIG = PROJECT_ROOT / "conf" / "parameters" / "stdpopsim.yml"
 DEFAULT_SCENARIO = "OutOfAfrica_3G09_chr22"
 PERTURBATION_PATTERN = re.compile(r"^(random|nonrandom)_(.+)_(\d+(?:\.\d+)?)$")
@@ -135,7 +140,8 @@ ANGLE_METRICS = (
     "Average principal angle",
     "Smallest principal angle",
 )
-TABLE_CHOICES = ("angle-largest", "angle-average", "angle-smallest", "accuracy")
+DEFAULT_TABLE_CHOICES = ("angle-largest", "angle-average", "angle-smallest", "accuracy")
+TABLE_CHOICES = (*DEFAULT_TABLE_CHOICES, "assignments")
 INCREASE_COLOR = "#e8c5c0"
 DECREASE_COLOR = "#c4d6df"
 plt.rcParams.update(
@@ -451,8 +457,8 @@ def _metric_scope(frame: pd.DataFrame) -> dict[str, str]:
 
 
 SHARED_SCALE_GROUPS = (
-    CENTROID_PAIR_METRICS[:2],
-    CENTROID_PAIR_METRICS[2:],
+    CENTROID_PAIR_METRICS,
+    ("Pairwise population difference scores",),
     (
         "Projected-sample Euclidean distance (PC1-PC2)",
         "Projected-sample Weighted Euclidean distance (PC1-PC2)",
@@ -495,8 +501,6 @@ def _shared_y_limits(frame: pd.DataFrame) -> dict[tuple[str, str], tuple[float, 
         shared = _scale_group(str(metric))
         if shared:
             group = frame[frame["metric"].isin(shared)]
-            if metric in CENTROID_PAIR_METRICS:
-                group = group[group["feature"] == feature]
         else:
             group = frame[(frame["metric"] == metric) & (frame["feature"] == feature)]
         values = group[["mean", "q025", "q975"]].to_numpy(dtype=float).ravel()
@@ -517,10 +521,14 @@ def _configured_populations(config_path: str | Path, scenario: str, frame: pd.Da
     if not isinstance(scenario_config, dict):
         raise ValueError(f"Scenario '{scenario}' is missing from {config_path}.")
     individuals = scenario_config.get("individuals")
+    scopes = scenario_config.get("perturbation_scope_colors") or {}
     if isinstance(individuals, dict) and individuals:
-        return sorted(map(str, individuals))
+        return sorted(str(population) for population in individuals if population not in scopes)
+    colors = scenario_config.get("population_colors")
+    if isinstance(colors, dict) and colors:
+        return sorted(str(population) for population in colors if population not in scopes and population != "None")
     features = frame.loc[frame["metric"] == WEIGHTED_ACCURACY, "feature"]
-    return sorted(str(value) for value in features.dropna().unique() if value != "all")
+    return sorted(str(value) for value in features.dropna().unique() if value not in scopes and value not in ("all", "None"))
 
 
 def _write_table_pages(
@@ -530,13 +538,20 @@ def _write_table_pages(
     *,
     title: str,
     note: str,
+    paginate: bool = True,
 ) -> None:
-    """Render bounded pages so tables remain readable in print and slides."""
+    """Render a table as one figure or bounded pages."""
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     values.to_csv(output_path.with_suffix(".tsv"), sep="\t", index_label="population")
-    row_chunks = [values.iloc[start:start + 15] for start in range(0, len(values), 15)]
-    col_chunks = [list(values.columns[start:start + 8]) for start in range(0, len(values.columns), 8)]
+    row_chunks = (
+        [values.iloc[start:start + 15] for start in range(0, len(values), 15)]
+        if paginate else [values]
+    )
+    col_chunks = (
+        [list(values.columns[start:start + 8]) for start in range(0, len(values.columns), 8)]
+        if paginate else [list(values.columns)]
+    )
     page_count = len(row_chunks) * len(col_chunks)
     page = 0
     for rows in row_chunks:
@@ -609,8 +624,11 @@ def write_principal_angle_rankings(
     return count
 
 
-def write_accuracy_tables(frame: pd.DataFrame, populations: list[str], output_dir: Path) -> int:
+def write_accuracy_tables(
+    frame: pd.DataFrame, populations: list[str], output_dir: Path, *, scopes: set[str] | None = None
+) -> int:
     count = 0
+    scopes = scopes or set()
     selected = frame[frame["metric"] == WEIGHTED_ACCURACY]
     for (target, perturbation), group in selected.groupby(["population", "perturbation"], sort=True):
         if not (group["_condition"] == "perturbed").any():
@@ -637,18 +655,152 @@ def write_accuracy_tables(frame: pd.DataFrame, populations: list[str], output_di
                     colors.loc[row.feature, column] = INCREASE_COLOR
                 elif row.rank_biserial <= -0.65:
                     colors.loc[row.feature, column] = DECREASE_COLOR
-        output = output_dir / "accuracy" / perturbation / _safe_name(str(target))
+        if target in scopes:
+            scope_match = re.fullmatch(r"ge(\d+)", str(target))
+            if target == "all":
+                description = "all populations"
+            elif scope_match:
+                description = f"populations with at least {scope_match.group(1)} individuals per resample"
+            else:
+                description = f"scope {target}"
+            output = output_dir / "accuracy_scopes" / perturbation / _safe_name(str(target))
+            title = f"Weighted Euclidean accuracy: {perturbation} removal across {description}"
+        else:
+            output = output_dir / "accuracy" / perturbation / _safe_name(str(target))
+            title = f"Weighted Euclidean accuracy: {perturbation} removal of {target}"
         _write_table_pages(
             values, colors, output,
-            title=f"Weighted Euclidean accuracy: {perturbation} removal of {target}",
+            title=title,
             note=("Mean and sample variance across resamples. Red: p <= 0.001, r >= 0.65; "
                   "blue: p <= 0.001, r <= -0.65. Uncorrected p; ? = test unavailable."),
+            paginate=False,
         )
         group[["feature", "fraction", "mean", "variance", "n_resamples", "p_value", "rank_biserial"]].to_csv(
             output.with_name(output.name + "_data.tsv"), sep="\t", index=False
         )
         count += 1
     return count
+
+
+def load_weighted_assignments(
+    report: ReportInput, scenario: str, *, metrics_root: str | Path, pca_root: str | Path
+) -> pd.DataFrame:
+    """Load one weighted-Euclidean nearest assignment per sample and resample."""
+
+    timestamp = report.summary_path.parent.name
+    aggregate = report_stage.resolve_aggregate_path(
+        scenario, metrics_root=metrics_root, perturbation=report.label, timestamp=timestamp
+    )
+    if not aggregate.is_file():
+        raise FileNotFoundError(f"Assignment tables require stage-06 aggregate metrics: {aggregate}")
+    payload = report_stage.load_json(aggregate)
+    replicates = payload.get("summary", {}).get("replicates", [])
+    if not isinstance(replicates, list) or not replicates:
+        raise ValueError(f"No resamples listed in {aggregate}.")
+    frames = []
+    empty_resamples = 0
+    seen = set()
+    for replicate in replicates:
+        if not isinstance(replicate, dict):
+            raise ValueError(f"Invalid resample entry in {aggregate}: {replicate!r}")
+        name = replicate.get("replicate_name")
+        if not isinstance(name, str) or not name or name in seen:
+            raise ValueError(f"Missing or duplicate resample name in {aggregate}: {name!r}")
+        seen.add(name)
+        metrics_path = Path(metrics_root) / scenario / report.label / timestamp / name / "metrics.json"
+        recorded_path = replicate.get("metrics_path")
+        if not metrics_path.is_file() and isinstance(recorded_path, str) and Path(recorded_path).is_file():
+            metrics_path = Path(recorded_path)
+        if not metrics_path.is_file():
+            raise FileNotFoundError(f"Missing stage-06 metrics for {name}: {metrics_path}")
+        metrics = report_stage.load_json(metrics_path)
+        records = report_stage.extract_nested(
+            metrics, "single_result_metrics.projected_sample_distances_weighted_euclidean.assignments.records"
+        )
+        if records is None:
+            pca_path = Path(pca_root) / scenario / report.label / timestamp / name / "combined.evec"
+            recorded_pca = report_stage.extract_nested(metrics, "inputs.pca_dir")
+            if not pca_path.is_file() and isinstance(recorded_pca, str):
+                pca_path = Path(recorded_pca) / "combined.evec"
+            if not pca_path.is_file() or pca_path.stat().st_size == 0:
+                raise FileNotFoundError(
+                    f"Weighted assignments are not stored in {metrics_path}; "
+                    f"a nonempty saved PCA file is required: {pca_path}"
+                )
+            eigenvalues, coordinates = parse_evec(pca_path)
+            distances = metrics_stage.compute_projected_sample_distances(
+                coordinates, method="weighted_euclidean", eigenvalues=eigenvalues
+            )
+            records = (
+                distances[["sample_id", "source_population", "nearest_population"]]
+                .drop_duplicates("sample_id").to_dict(orient="records")
+                if not distances.empty else []
+            )
+        if not isinstance(records, list):
+            raise ValueError(f"Invalid weighted assignment records in {metrics_path}.")
+        if not records:
+            empty_resamples += 1
+            continue
+        assignments = pd.DataFrame(records)
+        columns = ["sample_id", "source_population", "nearest_population"]
+        if any(column not in assignments for column in columns):
+            raise ValueError(f"Weighted assignment records in {metrics_path} lack required fields.")
+        assignments = assignments[columns].drop_duplicates()
+        invalid_labels = any(
+            not isinstance(value, str) or not value.strip()
+            for column in ("source_population", "nearest_population")
+            for value in assignments[column]
+        )
+        if (
+            assignments[columns].isna().any().any()
+            or assignments["sample_id"].duplicated().any()
+            or invalid_labels
+            or assignments["sample_id"].astype(str).str.strip().eq("").any()
+        ):
+            raise ValueError(f"Missing or conflicting sample assignments in {metrics_path}.")
+        assignments["replicate_name"] = name
+        frames.append(assignments)
+    if empty_resamples:
+        LOGGER.warning(
+            "%s: no weighted assignments in %d of %d resamples.", report.label, empty_resamples, len(replicates)
+        )
+    if not frames:
+        raise ValueError(f"No weighted-Euclidean assignments available for {report.label} at {timestamp}.")
+    return pd.concat(frames, ignore_index=True)
+
+
+def write_assignment_details(
+    reports: list[ReportInput], scenario: str, output_dir: Path, *,
+    metrics_root: str | Path, pca_root: str | Path, scopes: set[str],
+) -> int:
+    for report in reports:
+        assignments = load_weighted_assignments(report, scenario, metrics_root=metrics_root, pca_root=pca_root)
+        group_keys = ["replicate_name", "source_population"]
+        counts = assignments.groupby(group_keys + ["nearest_population"]).size().rename("count").reset_index()
+        counts["proportion"] = counts["count"] / counts.groupby(group_keys)["count"].transform("sum")
+        denominators = counts.groupby("source_population")["replicate_name"].nunique().rename("n_resamples")
+        sources = sorted(counts["source_population"].unique())
+        destinations = sorted(counts["nearest_population"].unique())
+        totals = counts.groupby(["source_population", "nearest_population"])["proportion"].sum()
+        means = totals.unstack(fill_value=0).reindex(index=sources, columns=destinations, fill_value=0)
+        means = means.div(denominators, axis=0)
+        values = means.map(lambda value: f"{value:.3f}")
+        colors = means.map(lambda value: matplotlib.colors.to_hex(
+            (1 - value) * np.ones(3) + value * np.array(matplotlib.colors.to_rgb("#9db17c"))
+        ))
+        category = "scopes" if report.population in scopes else "populations"
+        output = output_dir / "assignments" / category / report.perturbation / report.label / "assignments"
+        _write_table_pages(
+            values, colors, output,
+            title=f"Weighted Euclidean assignments: {report.label}",
+            note=("Rows: projected populations; columns: assigned populations. "
+                  "Values are mean within-resample proportions; only observed destinations are shown."),
+            paginate=False,
+        )
+        detail = means.rename_axis(index="source_population", columns="nearest_population").stack().rename("mean_proportion").reset_index()
+        detail = detail.merge(denominators, on="source_population", validate="many_to_one")
+        detail.to_csv(output.with_name("assignments_data.tsv"), sep="\t", index=False)
+    return len(reports)
 
 
 def load_perturbation_scope_colors(
@@ -871,6 +1023,7 @@ def build_visualisation_report(
     output_root: str | Path = DEFAULT_OUTPUT_ROOT,
     config_path: str | Path = DEFAULT_SCENARIO_CONFIG,
     metrics_root: str | Path = report_stage.DEFAULT_METRICS_ROOT,
+    pca_root: str | Path = DEFAULT_PCA_ROOT,
     tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
     size_axis: int | None = None,
     fine_grained: bool = False,
@@ -910,7 +1063,7 @@ def build_visualisation_report(
     selected_tables = (
         set() if centroid_distances_only else
         set(table_selection) if table_selection else
-        set() if explicit_selection else set(TABLE_CHOICES)
+        set() if explicit_selection else set(DEFAULT_TABLE_CHOICES)
     )
     scenario_root = Path(report_root) / scenario
     populations, reports = discover_report_paths(scenario_root, timestamp)
@@ -982,9 +1135,13 @@ def build_visualisation_report(
         if perturbation_selection:
             table_frame = table_frame[table_frame["perturbation"].isin(perturbation_selection)]
         model_populations = _configured_populations(config_path, scenario, table_frame)
+        scope_names = set(load_perturbation_scope_colors(scenario, config_path))
+        model_populations = [population for population in model_populations if population not in scope_names]
         if table_selection:
             missing_tables = []
             for name in set(table_selection):
+                if name == "assignments":
+                    continue
                 metric = WEIGHTED_ACCURACY if name == "accuracy" else next(
                     metric for metric in ANGLE_METRICS if METRIC_PLOTS[metric][1] == name
                 )
@@ -1008,7 +1165,7 @@ def build_visualisation_report(
                     missing_tables.append(name)
             if missing_tables:
                 raise ValueError(f"No results available for selected tables: {sorted(missing_tables)}")
-        ranking_count = accuracy_count = 0
+        ranking_count = accuracy_count = assignment_count = 0
         if not model_populations:
             LOGGER.warning("No model populations found for ranking or accuracy tables in %s.", scenario)
         else:
@@ -1022,16 +1179,33 @@ def build_visualisation_report(
             if "accuracy" in selected_tables:
                 accuracy_count = write_accuracy_tables(
                     table_frame[table_frame["population"].isin(target_populations)],
-                    model_populations, output_dir / "tables",
+                    model_populations, output_dir / "tables", scopes=scope_names,
                 )
             LOGGER.info("Wrote %d principal-angle ranking tables and %d accuracy tables.", ranking_count, accuracy_count)
             if angle_selection and not ranking_count:
                 LOGGER.warning("No principal-angle results available for ranking tables.")
             if "accuracy" in selected_tables and not accuracy_count:
                 LOGGER.warning("No weighted-Euclidean accuracy results available for accuracy tables.")
+        if "assignments" in selected_tables:
+            assignment_reports = [
+                report for report in reports
+                if report.population in target_populations
+                and (
+                    not perturbation_selection
+                    or report.perturbation in perturbation_selection
+                    or report.perturbation == "remove_population"
+                )
+            ]
+            if not assignment_reports:
+                raise ValueError("No matching pathways found for assignment tables.")
+            assignment_count = write_assignment_details(
+                assignment_reports, scenario, output_dir / "tables",
+                metrics_root=metrics_root, pca_root=pca_root, scopes=scope_names,
+            )
+            LOGGER.info("Wrote %d weighted-Euclidean assignment tables.", assignment_count)
         if selected_plots == set():
-            if not model_populations or not (ranking_count or accuracy_count):
-                raise ValueError("No ranking or weighted-Euclidean accuracy tables could be generated.")
+            if not (ranking_count or accuracy_count or assignment_count):
+                raise ValueError("No selected tables could be generated.")
             return output_dir
 
     plots_written = 0
@@ -1107,6 +1281,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Stage-06 metrics used to recover effect sizes from older reports.",
     )
     parser.add_argument(
+        "--pca-root",
+        default=str(DEFAULT_PCA_ROOT),
+        help="Stage-05 PCA outputs used to recover older assignment details.",
+    )
+    parser.add_argument(
         "--config",
         default=str(DEFAULT_SCENARIO_CONFIG),
         help="Scenario configuration containing population colors.",
@@ -1175,6 +1354,7 @@ def main() -> None:
         output_root=args.output_root,
         config_path=args.config,
         metrics_root=args.metrics_root,
+        pca_root=args.pca_root,
         tex_system=args.tex_system,
         size_axis=args.size_axis,
         fine_grained=args.fine_grained,

@@ -729,6 +729,12 @@ def summarise_single_result(
                 "projected_sample_count": int(table["sample_id"].nunique()) if not table.empty else 0,
             },
             "population_summary": {"records": dataframe_records(alternative_distance_summaries[method])},
+            "assignments": {
+                "records": dataframe_records(
+                    table[["sample_id", "source_population", "nearest_population"]].drop_duplicates("sample_id")
+                    if not table.empty else pd.DataFrame()
+                ),
+            },
         }
 
     if comparison_dir is not None:
