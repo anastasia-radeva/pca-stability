@@ -618,6 +618,11 @@ def summarise_single_result(
     reference_centroid_distances = compute_reference_centroid_distances(
         population_centroids, eigenvalues, pc_count
     )
+    centroid_pc2 = pd.DataFrame()
+    if {"PC1", "PC2"}.issubset(population_centroids.columns) and len(eigenvalues) >= 2:
+        centroid_pc2 = compute_reference_centroid_distances(
+            population_centroids[["population", "PC1", "PC2"]], eigenvalues, 2
+        )
     LOGGER.info("Computing projected-sample distances")
     projected_distance_table = compute_projected_sample_distances(frame)
     projected_population_summary = summarise_projected_distances(projected_distance_table, "mahalanobis")
@@ -680,6 +685,10 @@ def summarise_single_result(
             "reference_centroid_distances": {
                 "pair_count": int(len(reference_centroid_distances)),
                 "records": dataframe_records(reference_centroid_distances),
+            },
+            "reference_centroid_distances_pc2": {
+                "pair_count": int(len(centroid_pc2)),
+                "records": dataframe_records(centroid_pc2),
             },
             "explained_variance": {
                 "records": dataframe_records(explained_variance_table),

@@ -69,6 +69,14 @@ METRIC_PLOTS = {
         "{feature} centroid distance (weighted Euclidean)",
         "centroid-pair-weighted-euclidean",
     ),
+    "Pairwise population centroid Euclidean distance (PC1-PC2)": (
+        "{feature} centroid distance (Euclidean; PC1-PC2)",
+        "centroid-pair-euclidean-pc1-pc2",
+    ),
+    "Pairwise population centroid weighted Euclidean distance (PC1-PC2)": (
+        "{feature} centroid distance (weighted Euclidean; PC1-PC2)",
+        "centroid-pair-weighted-euclidean-pc1-pc2",
+    ),
     "Projected-sample Mahalanobis distance (PC1-PC2)": (
         "{feature} projections:\n Mahalanobis distance to {feature} centroid",
         "projected-mahalanobis",
@@ -113,7 +121,23 @@ METRIC_PLOTS = {
 CENTROID_PAIR_METRICS = (
     "Pairwise population centroid Euclidean distance",
     "Pairwise population centroid weighted Euclidean distance",
+    "Pairwise population centroid Euclidean distance (PC1-PC2)",
+    "Pairwise population centroid weighted Euclidean distance (PC1-PC2)",
 )
+ACCURACY_METRICS = (
+    "Projection source-population accuracy (PC1-PC2)",
+    "Projection Euclidean source-population accuracy (PC1-PC2)",
+    "Projection Weighted Euclidean source-population accuracy (PC1-PC2)",
+)
+WEIGHTED_ACCURACY = ACCURACY_METRICS[2]
+ANGLE_METRICS = (
+    "Largest principal angle",
+    "Average principal angle",
+    "Smallest principal angle",
+)
+TABLE_CHOICES = ("angle-largest", "angle-average", "angle-smallest", "accuracy")
+INCREASE_COLOR = "#e8c5c0"
+DECREASE_COLOR = "#c4d6df"
 plt.rcParams.update(
     {
         "font.family": "serif",
@@ -427,7 +451,8 @@ def _metric_scope(frame: pd.DataFrame) -> dict[str, str]:
 
 
 SHARED_SCALE_GROUPS = (
-    CENTROID_PAIR_METRICS,
+    CENTROID_PAIR_METRICS[:2],
+    CENTROID_PAIR_METRICS[2:],
     (
         "Projected-sample Euclidean distance (PC1-PC2)",
         "Projected-sample Weighted Euclidean distance (PC1-PC2)",
@@ -436,11 +461,7 @@ SHARED_SCALE_GROUPS = (
         "Projection Euclidean distance margin (PC1-PC2)",
         "Projection Weighted Euclidean distance margin (PC1-PC2)",
     ),
-    (
-        "Projection source-population accuracy (PC1-PC2)",
-        "Projection Euclidean source-population accuracy (PC1-PC2)",
-        "Projection Weighted Euclidean source-population accuracy (PC1-PC2)",
-    ),
+    ACCURACY_METRICS,
     (
         "Smallest principal angle",
         "Average principal angle",
@@ -468,6 +489,9 @@ def _shared_y_limits(frame: pd.DataFrame) -> dict[tuple[str, str], tuple[float, 
     limits: dict[tuple[str, str], tuple[float, float]] = {}
     keys = frame[["metric", "feature"]].drop_duplicates().itertuples(index=False)
     for metric, feature in keys:
+        if metric in ACCURACY_METRICS:
+            limits[(str(metric), str(feature))] = (0.0, 1.0)
+            continue
         shared = _scale_group(str(metric))
         if shared:
             group = frame[frame["metric"].isin(shared)]
@@ -484,6 +508,147 @@ def _shared_y_limits(frame: pd.DataFrame) -> dict[tuple[str, str], tuple[float, 
         padding = span * 0.08 if span > 0 else max(abs(low) * 0.08, 0.08)
         limits[(str(metric), str(feature))] = (low - padding, high + 3 * padding)
     return limits
+
+
+def _configured_populations(config_path: str | Path, scenario: str, frame: pd.DataFrame) -> list[str]:
+    with Path(config_path).open() as handle:
+        config = yaml.safe_load(handle)
+    scenario_config = config.get(scenario) if isinstance(config, dict) else None
+    if not isinstance(scenario_config, dict):
+        raise ValueError(f"Scenario '{scenario}' is missing from {config_path}.")
+    individuals = scenario_config.get("individuals")
+    if isinstance(individuals, dict) and individuals:
+        return sorted(map(str, individuals))
+    features = frame.loc[frame["metric"] == WEIGHTED_ACCURACY, "feature"]
+    return sorted(str(value) for value in features.dropna().unique() if value != "all")
+
+
+def _write_table_pages(
+    values: pd.DataFrame,
+    colors: pd.DataFrame,
+    output_path: Path,
+    *,
+    title: str,
+    note: str,
+) -> None:
+    """Render bounded pages so tables remain readable in print and slides."""
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    values.to_csv(output_path.with_suffix(".tsv"), sep="\t", index_label="population")
+    row_chunks = [values.iloc[start:start + 15] for start in range(0, len(values), 15)]
+    col_chunks = [list(values.columns[start:start + 8]) for start in range(0, len(values.columns), 8)]
+    page_count = len(row_chunks) * len(col_chunks)
+    page = 0
+    for rows in row_chunks:
+        for columns in col_chunks:
+            page += 1
+            subset = rows[columns]
+            figure, ax = plt.subplots(figsize=(max(6, 2.7 + 1.15 * len(columns)), 2.0 + 0.43 * len(rows)))
+            ax.axis("off")
+            ax.set_title(f"{title}" + (f"  ({page}/{page_count})" if page_count > 1 else ""), fontsize=14, pad=12)
+            table = ax.table(
+                cellText=subset.to_numpy(),
+                rowLabels=subset.index.tolist(),
+                colLabels=[str(column) for column in columns],
+                cellColours=colors.loc[subset.index, columns].to_numpy(),
+                bbox=[0, 0.04, 1, 0.9],
+                cellLoc="center",
+            )
+            table.auto_set_font_size(False)
+            table.set_fontsize(9)
+            for (row, column), cell in table.get_celld().items():
+                cell.set_edgecolor("#d8ddd2")
+                cell.set_linewidth(0.5)
+                if row == 0 or column == -1:
+                    cell.set_facecolor("#edf1e8")
+                    cell.set_text_props(weight="bold")
+            figure.text(0.5, 0.02, note, ha="center", va="bottom", fontsize=8, wrap=True)
+            figure.tight_layout(rect=(0.12, 0.08, 0.99, 0.97))
+            suffix = f"_p{page}" if page_count > 1 else ""
+            for extension in ("pdf", "png"):
+                figure.savefig(output_path.with_name(output_path.name + suffix).with_suffix(f".{extension}"),
+                               dpi=180, bbox_inches="tight")
+            plt.close(figure)
+
+
+def write_principal_angle_rankings(
+    frame: pd.DataFrame, populations: list[str], output_dir: Path, *, metrics: tuple[str, ...] = ANGLE_METRICS
+) -> int:
+    count = 0
+    for perturbation in PERTURBATION_KINDS:
+        for metric in metrics:
+            selected = frame[
+                (frame["metric"] == metric)
+                & (frame["perturbation"] == perturbation)
+                & (frame["_condition"] == "perturbed")
+                & frame["population"].isin(populations)
+                & (frame["n_resamples"] > 0)
+                & frame["fraction"].isin([0.1, 0.5, 1.0])
+            ].copy()
+            if selected.empty:
+                continue
+            if selected.duplicated(["population", "fraction"]).any():
+                raise ValueError(f"Duplicate principal-angle results for {metric} and {perturbation}.")
+            selected["rank"] = selected.groupby("fraction")["mean"].rank(ascending=False, method="min")
+            ranks = selected.pivot(index="population", columns="fraction", values="rank").reindex(
+                index=populations, columns=[0.1, 0.5, 1.0]
+            )
+            values = ranks.map(lambda value: "--" if pd.isna(value) else str(int(value)))
+            values.columns = ["0.1", "0.5", "1.0"]
+            colors = pd.DataFrame("white", index=values.index, columns=values.columns)
+            name = METRIC_PLOTS[metric][1]
+            _write_table_pages(
+                values, colors, output_dir / "rankings" / perturbation / name,
+                title=f"{metric}: {perturbation} removal",
+                note="Rank 1 = largest mean angle; ties share a rank. 1.0 = population removal; -- = unavailable.",
+            )
+            selected[["population", "fraction", "mean", "n_resamples", "rank"]].to_csv(
+                output_dir / "rankings" / perturbation / f"{name}_data.tsv", sep="\t", index=False
+            )
+            count += 1
+    return count
+
+
+def write_accuracy_tables(frame: pd.DataFrame, populations: list[str], output_dir: Path) -> int:
+    count = 0
+    selected = frame[frame["metric"] == WEIGHTED_ACCURACY]
+    for (target, perturbation), group in selected.groupby(["population", "perturbation"], sort=True):
+        if not (group["_condition"] == "perturbed").any():
+            continue
+        group = group[group["feature"].isin(populations)].copy()
+        if group.empty:
+            continue
+        if group.duplicated(["feature", "fraction"]).any():
+            raise ValueError(f"Duplicate accuracy results for {target}, {perturbation}.")
+        fractions = sorted(group["fraction"].dropna().unique())
+        columns = [f"{fraction:g}" for fraction in fractions]
+        values = pd.DataFrame("--", index=populations, columns=columns)
+        colors = pd.DataFrame("white", index=populations, columns=columns)
+        group["variance"] = np.where(group["n_resamples"] >= 2, group["sd"] ** 2, np.nan)
+        for row in group.itertuples(index=False):
+            column = f"{row.fraction:g}"
+            if pd.isna(row.mean) or row.n_resamples < 1:
+                continue
+            variance = "--" if pd.isna(row.variance) else f"{row.variance:.4g}"
+            missing_test = row.fraction != 0 and (pd.isna(row.p_value) or pd.isna(row.rank_biserial))
+            values.loc[row.feature, column] = f"{row.mean:.3f}{'?' if missing_test else ''}\nv={variance}"
+            if row.fraction != 0 and pd.notna(row.p_value) and pd.notna(row.rank_biserial) and row.p_value <= 0.001:
+                if row.rank_biserial >= 0.65:
+                    colors.loc[row.feature, column] = INCREASE_COLOR
+                elif row.rank_biserial <= -0.65:
+                    colors.loc[row.feature, column] = DECREASE_COLOR
+        output = output_dir / "accuracy" / perturbation / _safe_name(str(target))
+        _write_table_pages(
+            values, colors, output,
+            title=f"Weighted Euclidean accuracy: {perturbation} removal of {target}",
+            note=("Mean and sample variance across resamples. Red: p <= 0.001, r >= 0.65; "
+                  "blue: p <= 0.001, r <= -0.65. Uncorrected p; ? = test unavailable."),
+        )
+        group[["feature", "fraction", "mean", "variance", "n_resamples", "p_value", "rank_biserial"]].to_csv(
+            output.with_name(output.name + "_data.tsv"), sep="\t", index=False
+        )
+        count += 1
+    return count
 
 
 def load_perturbation_scope_colors(
@@ -629,6 +794,7 @@ def _plot_metric(
             va="bottom",
             rotation=90 if vertical_markers else 0,
             fontsize=11 * PLOT_FONT_SCALE,
+            annotation_clip=False,
         )
         if pd.notna(effect):
             ax.annotate(
@@ -640,6 +806,7 @@ def _plot_metric(
                 va="bottom",
                 rotation=90 if vertical_markers else 0,
                 fontsize=8 * PLOT_FONT_SCALE,
+                annotation_clip=False,
             )
     if y_limits is not None:
         ax.set_ylim(*y_limits)
@@ -708,6 +875,12 @@ def build_visualisation_report(
     size_axis: int | None = None,
     fine_grained: bool = False,
     centroid_distances_only: bool = False,
+    tables_only: bool = False,
+    plot_selection: list[str] | None = None,
+    table_selection: list[str] | None = None,
+    target_selection: list[str] | None = None,
+    feature_selection: list[str] | None = None,
+    perturbation_selection: list[str] | None = None,
 ) -> Path:
     """Create perturbation plots from stage-07 report tables.
 
@@ -717,6 +890,28 @@ def build_visualisation_report(
     """
 
     started = time.perf_counter()
+    if tables_only and (centroid_distances_only or plot_selection):
+        raise ValueError("--tables-only cannot be combined with plot selection.")
+    if centroid_distances_only and (plot_selection or table_selection):
+        raise ValueError("--centroid-distances-only cannot be combined with --plot or --table.")
+    plot_names = {short: name for name, (_, short) in METRIC_PLOTS.items()}
+    if plot_selection and set(plot_selection).difference(plot_names):
+        raise ValueError(f"Unknown plot selections: {sorted(set(plot_selection).difference(plot_names))}")
+    if table_selection and set(table_selection).difference(TABLE_CHOICES):
+        raise ValueError(f"Unknown table selections: {sorted(set(table_selection).difference(TABLE_CHOICES))}")
+    if perturbation_selection and set(perturbation_selection).difference(PERTURBATION_KINDS):
+        raise ValueError("Perturbation type must be random or nonrandom.")
+    explicit_selection = bool(plot_selection or table_selection)
+    selected_plots = (
+        set(CENTROID_PAIR_METRICS) if centroid_distances_only else
+        {plot_names[name] for name in plot_selection} if plot_selection else
+        set() if tables_only or explicit_selection else None
+    )
+    selected_tables = (
+        set() if centroid_distances_only else
+        set(table_selection) if table_selection else
+        set() if explicit_selection else set(TABLE_CHOICES)
+    )
     scenario_root = Path(report_root) / scenario
     populations, reports = discover_report_paths(scenario_root, timestamp)
     if not fine_grained and size_axis is None:
@@ -735,16 +930,44 @@ def build_visualisation_report(
             )
     plot_frame = build_plot_frame(summary, populations)
     y_limits = _shared_y_limits(plot_frame)
-    population_colors = {
-        **load_population_colors(scenario, config_path),
-        **load_perturbation_scope_colors(scenario, config_path),
-    }
-    missing_colors = sorted(set(populations).difference(population_colors))
-    if missing_colors:
-        raise ValueError(
-            f"Missing configured colors for perturbation targets in '{scenario}': "
-            f"{', '.join(missing_colors)}."
-        )
+    if target_selection:
+        missing_targets = set(target_selection).difference(populations)
+        if missing_targets:
+            raise ValueError(f"No reports found for perturbation targets: {sorted(missing_targets)}")
+    target_populations = [population for population in populations if not target_selection or population in target_selection]
+    plotting_frame = plot_frame[plot_frame["population"].isin(target_populations)]
+    plotting_frame = plotting_frame[
+        ~plotting_frame["metric"].isin(CENTROID_PAIR_METRICS[2:])
+        | (plotting_frame["n_resamples"] > 0)
+    ]
+    if perturbation_selection:
+        plotting_frame = plotting_frame[plotting_frame["perturbation"].isin(perturbation_selection)]
+    if feature_selection:
+        plotting_frame = plotting_frame[plotting_frame["feature"].isin(feature_selection)]
+    if selected_plots is not None:
+        plotting_frame = plotting_frame[plotting_frame["metric"].isin(selected_plots)]
+    if plot_selection:
+        available = set(plotting_frame.loc[
+            (plotting_frame["_condition"] == "perturbed") & (plotting_frame["n_resamples"] > 0), "metric"
+        ])
+        missing_plots = selected_plots - available
+        if missing_plots:
+            raise ValueError(
+                f"No perturbed results for selected plots: {sorted(missing_plots)}. "
+                "Check the filters and regenerate stage-07 reports if necessary."
+            )
+    population_colors = {}
+    if selected_plots is None or selected_plots:
+        population_colors = {
+            **load_population_colors(scenario, config_path),
+            **load_perturbation_scope_colors(scenario, config_path),
+        }
+        missing_colors = sorted(set(target_populations).difference(population_colors))
+        if missing_colors:
+            raise ValueError(
+                f"Missing configured colors for perturbation targets in '{scenario}': "
+                f"{', '.join(missing_colors)}."
+            )
 
     output_name = f"{timestamp}_size" if size_axis is not None else f"{timestamp}_fine" if fine_grained else timestamp
     if centroid_distances_only:
@@ -754,14 +977,71 @@ def build_visualisation_report(
     summary.to_csv(output_dir / "stage07_metric_summary.tsv", sep="\t", index=False)
     plot_frame.to_csv(output_dir / "plot_data.tsv", sep="\t", index=False)
 
+    if selected_tables:
+        table_frame = plot_frame
+        if perturbation_selection:
+            table_frame = table_frame[table_frame["perturbation"].isin(perturbation_selection)]
+        model_populations = _configured_populations(config_path, scenario, table_frame)
+        if table_selection:
+            missing_tables = []
+            for name in set(table_selection):
+                metric = WEIGHTED_ACCURACY if name == "accuracy" else next(
+                    metric for metric in ANGLE_METRICS if METRIC_PLOTS[metric][1] == name
+                )
+                candidates = table_frame[
+                    (table_frame["metric"] == metric)
+                    & (table_frame["_condition"] == "perturbed")
+                    & (table_frame["n_resamples"] > 0)
+                    & table_frame["mean"].notna()
+                ]
+                if name == "accuracy":
+                    candidates = candidates[
+                        candidates["population"].isin(target_populations)
+                        & candidates["feature"].isin(model_populations)
+                    ]
+                else:
+                    candidates = candidates[
+                        candidates["population"].isin(model_populations)
+                        & candidates["fraction"].isin([0.1, 0.5, 1.0])
+                    ]
+                if candidates.empty:
+                    missing_tables.append(name)
+            if missing_tables:
+                raise ValueError(f"No results available for selected tables: {sorted(missing_tables)}")
+        ranking_count = accuracy_count = 0
+        if not model_populations:
+            LOGGER.warning("No model populations found for ranking or accuracy tables in %s.", scenario)
+        else:
+            angle_selection = tuple(
+                metric for metric in ANGLE_METRICS if METRIC_PLOTS[metric][1] in selected_tables
+            )
+            if angle_selection:
+                ranking_count = write_principal_angle_rankings(
+                    table_frame, model_populations, output_dir / "tables", metrics=angle_selection
+                )
+            if "accuracy" in selected_tables:
+                accuracy_count = write_accuracy_tables(
+                    table_frame[table_frame["population"].isin(target_populations)],
+                    model_populations, output_dir / "tables",
+                )
+            LOGGER.info("Wrote %d principal-angle ranking tables and %d accuracy tables.", ranking_count, accuracy_count)
+            if angle_selection and not ranking_count:
+                LOGGER.warning("No principal-angle results available for ranking tables.")
+            if "accuracy" in selected_tables and not accuracy_count:
+                LOGGER.warning("No weighted-Euclidean accuracy results available for accuracy tables.")
+        if selected_plots == set():
+            if not model_populations or not (ranking_count or accuracy_count):
+                raise ValueError("No ranking or weighted-Euclidean accuracy tables could be generated.")
+            return output_dir
+
     plots_written = 0
-    for metric, scope in _metric_scope(plot_frame).items():
-        metric_frame = plot_frame[plot_frame["metric"] == metric]
+    for metric, scope in _metric_scope(plotting_frame).items():
+        metric_frame = plotting_frame[plotting_frame["metric"] == metric]
         features = sorted(metric_frame["feature"].unique()) if scope == "feature" else ["all"]
-        for population in populations:
+        for population in target_populations:
             for feature in features:
                 for perturbation in PERTURBATION_KINDS:
-                    if centroid_distances_only and not (
+                    if (centroid_distances_only or explicit_selection) and not (
                         (metric_frame["feature"] == feature)
                         & (metric_frame["population"] == population)
                         & (metric_frame["perturbation"] == perturbation)
@@ -782,7 +1062,7 @@ def build_visualisation_report(
                     if previous_path != output_path and previous_path.is_file():
                         previous_path.unlink()
                     plots_written += _plot_metric(
-                        plot_frame,
+                        plotting_frame,
                         metric=metric,
                         feature=feature,
                         population=population,
@@ -849,6 +1129,31 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Plot only pairwise reference-population centroid distances in a separate output directory.",
     )
+    parser.add_argument(
+        "--tables-only",
+        action="store_true",
+        help="Generate principal-angle ranking and weighted-Euclidean accuracy tables without plots.",
+    )
+    parser.add_argument(
+        "--plot", action="append", choices=sorted(short for _, short in METRIC_PLOTS.values()),
+        help="Generate only the selected plot type; repeat for more. Use with --table to also select tables.",
+    )
+    parser.add_argument(
+        "--table", action="append", choices=TABLE_CHOICES,
+        help="Generate only the selected table type; repeat for more. Use with --plot to also select plots.",
+    )
+    parser.add_argument(
+        "--population", action="append", dest="targets",
+        help="Limit plots and accuracy tables to this perturbation target; repeat for more. Rankings remain scenario-wide.",
+    )
+    parser.add_argument(
+        "--feature", action="append",
+        help="Limit plots to this exact feature name (e.g. 'CEU | YRI'); repeat for more. Does not filter tables.",
+    )
+    parser.add_argument(
+        "--perturbation-kind", action="append", choices=PERTURBATION_KINDS,
+        help="Limit plots and tables to random or nonrandom perturbations; repeat for both.",
+    )
     add_pgf_arguments(parser)
     add_logging_arguments(parser)
     return parser
@@ -874,6 +1179,12 @@ def main() -> None:
         size_axis=args.size_axis,
         fine_grained=args.fine_grained,
         centroid_distances_only=args.centroid_distances_only,
+        tables_only=args.tables_only,
+        plot_selection=args.plot,
+        table_selection=args.table,
+        target_selection=args.targets,
+        feature_selection=args.feature,
+        perturbation_selection=args.perturbation_kind,
     )
     print(output_dir)
 

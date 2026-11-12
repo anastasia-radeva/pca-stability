@@ -88,6 +88,22 @@ METRIC_SPECS = (
         "group_column": ("pop1", "pop2"),
     },
     {
+        "name": "pairwise_centroid_euclidean_pc2",
+        "label": "Pairwise population centroid Euclidean distance (PC1-PC2)",
+        "kind": "grouped_scalar",
+        "source": "single_result_metrics.reference_centroid_distances_pc2.records",
+        "value_column": "euclidean",
+        "group_column": ("pop1", "pop2"),
+    },
+    {
+        "name": "pairwise_centroid_weighted_euclidean_pc2",
+        "label": "Pairwise population centroid weighted Euclidean distance (PC1-PC2)",
+        "kind": "grouped_scalar",
+        "source": "single_result_metrics.reference_centroid_distances_pc2.records",
+        "value_column": "weighted_euclidean",
+        "group_column": ("pop1", "pop2"),
+    },
+    {
         "name": "population_difference_scores",
         "label": "Pairwise population difference scores",
         "kind": "grouped_scalar",
@@ -226,7 +242,12 @@ def extract_nested(source: dict, path: str) -> object | None:
 
 def metric_source(metrics: dict, spec: dict) -> object | None:
     source = extract_nested(metrics, spec["source"])
-    if source is not None or spec["source"] != "single_result_metrics.reference_centroid_distances.records":
+    sources = {
+        "single_result_metrics.reference_centroid_distances.records": "reference_centroid_distances",
+        "single_result_metrics.reference_centroid_distances_pc2.records": "reference_centroid_distances_pc2",
+    }
+    key = sources.get(spec["source"])
+    if source is not None or key is None:
         return source
     centroids = extract_nested(metrics, "single_result_metrics.population_centroids.records")
     if not isinstance(centroids, list) or not centroids:
@@ -235,13 +256,21 @@ def metric_source(metrics: dict, spec: dict) -> object | None:
     if not isinstance(eigenvalues, list):
         raise ValueError("Saved centroid records require eigenvalues to recover pairwise distances.")
     frame = pd.DataFrame(centroids)
-    pc_count = extract_nested(metrics, "parameters.pc_count")
-    if not isinstance(pc_count, int):
-        pc_count = len([column for column in frame.columns if column.startswith("PC")])
+    if key == "reference_centroid_distances_pc2":
+        if not {"PC1", "PC2"}.issubset(frame.columns) or len(eigenvalues) < 2:
+            LOGGER.warning("Cannot recover PC1-PC2 centroid distances: saved coordinates or eigenvalues are missing.")
+            metrics["single_result_metrics"][key] = {"records": []}
+            return []
+        frame = frame[["population", "PC1", "PC2"]]
+        pc_count = 2
+    else:
+        pc_count = extract_nested(metrics, "parameters.pc_count")
+        if not isinstance(pc_count, int):
+            pc_count = len([column for column in frame.columns if column.startswith("PC")])
     records = metrics_stage.dataframe_records(
         metrics_stage.compute_reference_centroid_distances(frame, eigenvalues, pc_count)
     )
-    metrics["single_result_metrics"]["reference_centroid_distances"] = {"records": records}
+    metrics["single_result_metrics"][key] = {"records": records}
     return records
 
 
