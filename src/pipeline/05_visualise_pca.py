@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
 import sys
 import time
-from itertools import combinations, cycle
+from itertools import cycle
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +46,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 
 PLOT_COLOR = "#74A12E"
 REFERENCE_COLOR = "#5f64be"
@@ -59,7 +61,11 @@ ASSIGNMENT_TITLES = {
     "euclidean": "Euclidean assignment (PC1-PC2)",
     "weighted_euclidean": "Weighted Euclidean assignment (PC1-PC2)",
 }
-ASSIGNMENT_SUFFIXES = {"euclidean": "_euclidean", "weighted_euclidean": "_weighted_euclidean"}
+ASSIGNMENT_SUFFIXES = {
+    "mahalanobis": "_mahalanobis",
+    "euclidean": "_euclidean",
+    "weighted_euclidean": "_weighted_euclidean",
+}
 
 TITLE_FONT_SIZE = 18
 AXIS_LABEL_FONT_SIZE = 15
@@ -83,7 +89,7 @@ def parse_evec(evec_path: str | Path) -> tuple[list[float], pd.DataFrame]:
         eigenvalue_line = handle.readline().strip().split()[1:]
     eigenvalues = [float(value) for value in eigenvalue_line]
 
-    frame = pd.read_csv(evec_path, sep=r"\s+", skiprows=1, header=None)
+    frame = pd.read_csv(evec_path, sep=r"\s+", skiprows=1, header=None, keep_default_na=False)
     column_count = frame.shape[1]
     pc_columns = [f"PC{i}" for i in range(1, column_count - 1)]
     frame.columns = ["sample_id", *pc_columns, "population"]
@@ -223,8 +229,9 @@ def plot_single_pca(
     output_root: str | Path,
     population_colors: dict[str, str] | None = None,
     tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
+    assignment_plots: bool = False,
 ) -> list[Path]:
-    """Plot every pair among the first ten PCs for one PCA result."""
+    """Plot PC1 against each available PC up to PC10 for one PCA result."""
 
     evec_path = Path(evec_path).resolve()
     input_root = Path(input_root).resolve()
@@ -242,11 +249,11 @@ def plot_single_pca(
     eigenvalues, frame = parse_evec(evec_path)
     explained = variance_percentages(eigenvalues)
 
-    populations = sorted(
-        population
-        for population in frame["population"].unique()
-        if not str(population).endswith("_holdout")
-    )
+    holdout_mask = frame["population"].astype(str).str.endswith("_holdout")
+    reference = frame.loc[~holdout_mask]
+    projected = frame.loc[holdout_mask].copy()
+    projected["source_population"] = projected["population"].str.removesuffix("_holdout")
+    populations = sorted(set(reference["population"]) | set(projected["source_population"]))
     configured_colors = population_colors or {}
     fallback_colors = cycle(POPULATION_COLORS)
     color_by_population = {}
@@ -254,101 +261,85 @@ def plot_single_pca(
         color_by_population[population] = configured_colors.get(population) or next(
             fallback_colors
         )
-    holdout_mask = frame["population"].astype(str).str.endswith("_holdout")
-    reference = frame.loc[~holdout_mask]
-    projected = frame.loc[holdout_mask].copy()
-    projected["source_population"] = projected["population"].str.removesuffix("_holdout")
     all_pc_columns = [
         column
         for column in frame.columns
         if column.startswith("PC") and column[2:].isdigit()
     ]
     if len(all_pc_columns) < PROJECTION_PC_COUNT:
-        raise ValueError(f"{evec_path} does not contain PC1 and PC2 required for assignments.")
+        raise ValueError(f"{evec_path} does not contain PC1 and PC2 required for plotting.")
+    if len(all_pc_columns) < PLOT_PC_COUNT:
+        LOGGER.warning(
+            "%s contains only %d PCs; plotting the available PC1 pairs.",
+            evec_path, len(all_pc_columns),
+        )
     plot_pc_columns = all_pc_columns[:PLOT_PC_COUNT]
     assignment_pc_columns = all_pc_columns[:PROJECTION_PC_COUNT]
-    missing_pc_columns = [
-        column for column in assignment_pc_columns if column not in frame.columns
-    ]
-    if not projected.empty and missing_pc_columns:
-        raise ValueError(
-            f"{evec_path} does not contain PC1 and PC2 required for projection assignments."
-        )
 
     assignments: dict[str, dict[str, str]] = {}
-    if not projected.empty:
+    if assignment_plots and not projected.empty:
         assignments = compute_assignments(
             reference, projected, assignment_pc_columns, eigenvalues
         )
     perturbation_label = describe_perturbation(relative_dir)
 
     outputs: list[Path] = []
-    pc_pairs = [
-        pair
-        for pair in combinations(plot_pc_columns, 2)
-        if "PC1" in pair or "PC2" in pair
+    plot_variants = [
+        ("PC1", y_pc, method, nearest_map)
+        for y_pc in plot_pc_columns[1:]
+        for method, nearest_map in [(None, {}), *assignments.items()]
     ]
-    plot_variants = []
-    for x_pc, y_pc in pc_pairs:
-        variants = list(assignments.items()) if assignments else [(None, {})]
-        for method, nearest_map in variants:
-            plot_variants.append((x_pc, y_pc, method, nearest_map))
 
     for x_pc, y_pc, method, nearest_map in plot_variants:
-        if method is None:
-            projected_view = projected.iloc[0:0]
-        else:
-            projected_view = projected.assign(
-                nearest_population=projected["sample_id"].map(nearest_map)
-            )
         fig, ax = plt.subplots(figsize=(10, 7.5))
         for population, subset in reference.groupby("population"):
             ax.scatter(
                 subset[x_pc],
                 subset[y_pc],
                 s=24,
-                alpha=0.7,
+                alpha=0.75,
                 color=color_by_population[population],
-                label=population,
             )
-        for (source, nearest), subset in projected_view.groupby(
-            ["source_population", "nearest_population"], dropna=False
-        ):
-            if source != nearest:
-                ax.scatter(
-                    subset[x_pc],
-                    subset[y_pc],
-                    s=58,
-                    alpha=0.95,
-                    marker="x",
-                    color="#D62728",
-                    linewidths=1.5,
-                    label=f"{source} holdout -> {nearest}",
-                    zorder=3,
-                )
-            else:
+        if method is None:
+            for source, subset in projected.groupby("source_population"):
                 ax.scatter(
                     subset[x_pc],
                     subset[y_pc],
                     s=42,
-                    alpha=0.95,
-                    marker="o",
+                    marker="^",
                     facecolors="none",
-                    edgecolors=color_by_population.get(source, "#555555"),
-                    linewidths=1.5,
-                    label=f"{source} holdout",
+                    edgecolors=color_by_population[source],
+                    linewidths=1.1,
                     zorder=3,
+                )
+        else:
+            projected_view = projected.assign(
+                nearest_population=projected["sample_id"].map(nearest_map)
+            )
+            for (source, nearest), subset in projected_view.groupby(
+                ["source_population", "nearest_population"], dropna=False
+            ):
+                if source != nearest:
+                    ax.scatter(
+                        subset[x_pc], subset[y_pc], s=58, alpha=0.95,
+                        marker="x", color="#D62728", linewidths=1.5, zorder=3,
+                    )
+                    continue
+                ax.scatter(
+                    subset[x_pc], subset[y_pc], s=42, alpha=0.95,
+                    marker="o", facecolors="none", edgecolors=color_by_population[source],
+                    linewidths=1.5, zorder=3,
                 )
 
         x_index = int(x_pc[2:]) - 1
         y_index = int(y_pc[2:]) - 1
         x_label = (
-            f"{x_pc} ({explained[x_index]:.2f}% var.)"
+            f"{x_pc} ({explained[x_index]:.2f}% of reported variance)"
             if x_index < len(explained)
             else x_pc
         )
         y_label = (
-            f"{y_pc} ({explained[y_index]:.2f}% var.)"
+            f"{y_pc} ({explained[y_index]:.2f}% of reported variance)"
             if y_index < len(explained)
             else y_pc
         )
@@ -357,7 +348,7 @@ def plot_single_pca(
             if method is not None
             else f"{x_pc} vs. {y_pc}"
         )
-        ax.set_title(title, fontsize=TITLE_FONT_SIZE, pad=26)
+        ax.set_title(title, fontsize=TITLE_FONT_SIZE, pad=22)
         ax.text(
             0.5,
             1.01,
@@ -370,22 +361,42 @@ def plot_single_pca(
         ax.set_xlabel(x_label, fontsize=AXIS_LABEL_FONT_SIZE, labelpad=8)
         ax.set_ylabel(y_label, fontsize=AXIS_LABEL_FONT_SIZE, labelpad=8)
         ax.tick_params(axis="both", labelsize=TICK_FONT_SIZE)
-        ax.legend(
+        if method is None:
+            handles = [
+                Line2D([], [], marker="o", color="gray", linestyle="None", label="Reference (fitted)"),
+                Line2D(
+                    [], [], marker="^", color="gray", markerfacecolor="none",
+                    linestyle="None", label="Holdout (projected)",
+                ),
+            ]
+        else:
+            handles = [
+                Line2D([], [], marker="o", color="gray", linestyle="None", label="Reference (fitted)"),
+                Line2D([], [], marker="o", color="gray", markerfacecolor="none",
+                       linestyle="None", label="Correct assignment"),
+                Line2D([], [], marker="x", color="#D62728", linestyle="None", label="Other assignment"),
+            ]
+        ax.legend(handles=handles, fontsize=LEGEND_FONT_SIZE, loc="lower left")
+        fig.tight_layout()
+        fig.legend(
+            handles=[
+                Line2D([], [], marker="o", color=color_by_population[population],
+                       linestyle="None", label=population)
+                for population in populations
+            ],
             title="Population",
             title_fontsize=LEGEND_TITLE_FONT_SIZE,
             fontsize=LEGEND_FONT_SIZE,
-            loc="upper center",
-            bbox_to_anchor=(0.5, -0.14),
-            ncol=2,
+            loc="upper left",
+            bbox_to_anchor=(1.0, 0.97),
+            ncol=max(1, math.ceil(len(populations) / 20)),
             frameon=False,
         )
-        ax.grid(alpha=0.2)
-        fig.tight_layout(rect=(0, 0.1, 1, 1))
 
         suffix = ASSIGNMENT_SUFFIXES.get(method, "")
         output_path = output_dir / f"pca_{x_pc.lower()}_{y_pc.lower()}{suffix}.pdf"
         fig.savefig(output_path, bbox_inches="tight", pad_inches=0.2)
-        fig.savefig(output_path.with_suffix(".png"), dpi=180, bbox_inches="tight", pad_inches=0.2)
+        fig.savefig(output_path.with_suffix(".svg"), bbox_inches="tight", pad_inches=0.2)
         save_pgf_figure(
             fig,
             output_path.with_suffix(".pgf"),
@@ -394,6 +405,7 @@ def plot_single_pca(
         )
         plt.close(fig)
         outputs.append(output_path)
+        outputs.append(output_path.with_suffix(".svg"))
         outputs.append(output_path.with_suffix(".pgf"))
     return outputs
 
@@ -408,6 +420,7 @@ def plot_pca_tree(
     resample_name: str | None = None,
     config_path: str | Path = DEFAULT_SCENARIO_CONFIG,
     tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
+    assignment_plots: bool = False,
 ) -> list[Path]:
     """Plot selected smartpca outputs for one scenario."""
 
@@ -476,6 +489,7 @@ def plot_pca_tree(
                 output_root=output_scenario_root,
                 population_colors=population_colors,
                 tex_system=tex_system,
+                assignment_plots=assignment_plots,
             )
         )
     LOGGER.info("Plotting complete in %.1fs", time.perf_counter() - started)
@@ -522,6 +536,11 @@ def build_parser() -> argparse.ArgumentParser:
             "unperturbed PCA. Requires --timestamp."
         ),
     )
+    parser.add_argument(
+        "--assignment-plots",
+        action="store_true",
+        help="Also generate assignment-marked plots for each distance method.",
+    )
     add_logging_arguments(parser)
 
     return parser
@@ -547,6 +566,7 @@ def main() -> None:
         resample_name=args.resample_name,
         config_path=args.config,
         tex_system=args.tex_system,
+        assignment_plots=args.assignment_plots,
     )
     for output_path in output_paths:
         print(output_path)
