@@ -841,6 +841,7 @@ def build_metric_summary_table(
                     {
                         "scenario": scenario.scenario,
                         "baseline": baseline.scenario,
+                        "condition": "baseline" if scenario is baseline else "perturbed",
                         "metric": spec["label"],
                         "feature": feature,
                         "kind": spec["kind"],

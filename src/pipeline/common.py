@@ -75,6 +75,11 @@ def save_pgf_figure(
         figure.savefig(path, bbox_inches="tight")
     pgf_path = Path(path)
     contents = pgf_path.read_text()
+    contents = contents.replace(
+        "\\begingroup%",
+        "\\begingroup%\n\\providecommand{\\mathdefault}[1]{#1}%",
+        1,
+    )
     font_pattern = re.compile(r"\\fontsize\{([\d.]+)\}\{([\d.]+)\}\\selectfont")
     reference = Fraction(str(reference_font_size))
 

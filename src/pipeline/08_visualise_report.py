@@ -134,6 +134,8 @@ ACCURACY_METRICS = (
     "Projection Euclidean source-population accuracy (PC1-PC2)",
     "Projection Weighted Euclidean source-population accuracy (PC1-PC2)",
 )
+ACCURACY_Y_LIMITS = (-0.05, 1.3)
+ACCURACY_Y_LIMITS_VERTICAL = (-0.05, 1.6)
 WEIGHTED_ACCURACY = ACCURACY_METRICS[2]
 ANGLE_METRICS = (
     "Largest principal angle",
@@ -185,6 +187,10 @@ class ReportInput:
     fraction: float
     summary_path: Path
     test_path: Path
+
+
+class NoAssignmentsAvailable(ValueError):
+    """A pathway has no usable projected-sample assignment records."""
 
 
 def discover_report_paths(
@@ -258,7 +264,23 @@ def load_report_summaries(
             frame["rank_biserial"] = np.nan
         frame["feature"] = frame["feature"].fillna("all").astype(str)
         frame["_copy_index"] = frame.groupby(["metric", "feature"], sort=False).cumcount()
-        frame["_condition"] = np.where(frame["_copy_index"] == 0, "baseline", "perturbed")
+        if "condition" in frame:
+            if not frame["condition"].isin(["baseline", "perturbed"]).all():
+                raise ValueError(f"Invalid condition labels in stage-07 table {report.summary_path}.")
+            frame["_condition"] = frame["condition"]
+        else:
+            first_metric = report_stage.METRIC_SPECS[0]["label"]
+            is_first = frame["metric"].eq(first_metric)
+            starts = np.flatnonzero((is_first & ~is_first.shift(fill_value=False)).to_numpy())
+            if len(starts) == 2 and starts[0] == 0:
+                frame["_condition"] = np.where(np.arange(len(frame)) < starts[1], "baseline", "perturbed")
+            elif len(starts) <= 1 and (frame.groupby(["metric", "feature"])["metric"].transform("size") == 2).all():
+                frame["_condition"] = np.where(frame["_copy_index"] == 0, "baseline", "perturbed")
+            else:
+                raise ValueError(
+                    f"Cannot distinguish baseline and perturbed rows in {report.summary_path}; "
+                    "regenerate the stage-07 report with condition labels."
+                )
         frame["label"] = report.label
         frame["perturbation"] = report.perturbation
         frame["population"] = report.population
@@ -485,41 +507,56 @@ def _scale_group(metric: str) -> tuple[str, ...]:
     return ()
 
 
-def _shared_y_limits(frame: pd.DataFrame) -> dict[tuple[str, str], tuple[float, float]]:
+def _shared_y_limits(
+    frame: pd.DataFrame, *, vertical_markers: bool = False
+) -> dict[tuple[str, str], tuple[float, float]]:
     """Return common metric/feature limits across every population and mode.
 
     Metrics listed in SHARED_SCALE_GROUPS share one range across all
     target populations and modes so they are directly comparable.
     """
 
+    values = frame[["mean", "q025", "q975"]].replace([np.inf, -np.inf], np.nan)
+    ranges = frame[["metric", "feature"]].copy()
+    ranges["low"] = values.min(axis=1)
+    ranges["high"] = values.max(axis=1)
+    feature_ranges = ranges.groupby(["metric", "feature"], sort=False, dropna=False).agg(
+        low=("low", "min"), high=("high", "max")
+    )
+    shared_ranges = {}
+    for group in SHARED_SCALE_GROUPS:
+        selected = ranges[ranges["metric"].isin(group)]
+        shared_ranges[group] = (selected["low"].min(), selected["high"].max())
+
     limits: dict[tuple[str, str], tuple[float, float]] = {}
-    keys = frame[["metric", "feature"]].drop_duplicates().itertuples(index=False)
-    for metric, feature in keys:
+    for (metric, feature), row in feature_ranges.iterrows():
         if metric in ACCURACY_METRICS:
-            limits[(str(metric), str(feature))] = (0.0, 1.0)
+            limits[(str(metric), str(feature))] = (
+                ACCURACY_Y_LIMITS_VERTICAL if vertical_markers else ACCURACY_Y_LIMITS
+            )
             continue
         shared = _scale_group(str(metric))
-        if shared:
-            group = frame[frame["metric"].isin(shared)]
-        else:
-            group = frame[(frame["metric"] == metric) & (frame["feature"] == feature)]
-        values = group[["mean", "q025", "q975"]].to_numpy(dtype=float).ravel()
-        values = values[np.isfinite(values)]
-        if values.size == 0:
+        low, high = shared_ranges[shared] if shared else (row["low"], row["high"])
+        if pd.isna(low) or pd.isna(high):
             continue
-        low, high = float(values.min()), float(values.max())
+        low, high = float(low), float(high)
         span = high - low
         padding = span * 0.08 if span > 0 else max(abs(low) * 0.08, 0.08)
         limits[(str(metric), str(feature))] = (low - padding, high + 3 * padding)
     return limits
 
 
-def _configured_populations(config_path: str | Path, scenario: str, frame: pd.DataFrame) -> list[str]:
+def _scenario_config(config_path: str | Path, scenario: str) -> dict:
     with Path(config_path).open() as handle:
         config = yaml.safe_load(handle)
     scenario_config = config.get(scenario) if isinstance(config, dict) else None
     if not isinstance(scenario_config, dict):
         raise ValueError(f"Scenario '{scenario}' is missing from {config_path}.")
+    return scenario_config
+
+
+def _configured_populations(config_path: str | Path, scenario: str, frame: pd.DataFrame) -> list[str]:
+    scenario_config = _scenario_config(config_path, scenario)
     individuals = scenario_config.get("individuals")
     scopes = scenario_config.get("perturbation_scope_colors") or {}
     if isinstance(individuals, dict) and individuals:
@@ -529,6 +566,18 @@ def _configured_populations(config_path: str | Path, scenario: str, frame: pd.Da
         return sorted(str(population) for population in colors if population not in scopes and population != "None")
     features = frame.loc[frame["metric"] == WEIGHTED_ACCURACY, "feature"]
     return sorted(str(value) for value in features.dropna().unique() if value not in scopes and value not in ("all", "None"))
+
+
+def _projected_sources(frame: pd.DataFrame) -> list[str]:
+    selected = frame[
+        (frame["metric"] == WEIGHTED_ACCURACY)
+        & (frame["n_resamples"] > 0)
+        & frame["mean"].notna()
+    ]
+    return sorted(
+        str(value) for value in selected["feature"].dropna().unique()
+        if value not in ("all", "None")
+    )
 
 
 def _write_table_pages(
@@ -587,7 +636,9 @@ def _write_table_pages(
 
 
 def write_principal_angle_rankings(
-    frame: pd.DataFrame, populations: list[str], output_dir: Path, *, metrics: tuple[str, ...] = ANGLE_METRICS
+    frame: pd.DataFrame, populations: list[str], output_dir: Path, *,
+    metrics: tuple[str, ...] = ANGLE_METRICS,
+    fractions: tuple[float, ...] = (0.1, 0.5, 1.0),
 ) -> int:
     count = 0
     for perturbation in PERTURBATION_KINDS:
@@ -598,7 +649,7 @@ def write_principal_angle_rankings(
                 & (frame["_condition"] == "perturbed")
                 & frame["population"].isin(populations)
                 & (frame["n_resamples"] > 0)
-                & frame["fraction"].isin([0.1, 0.5, 1.0])
+                & frame["fraction"].isin(fractions)
             ].copy()
             if selected.empty:
                 continue
@@ -606,10 +657,11 @@ def write_principal_angle_rankings(
                 raise ValueError(f"Duplicate principal-angle results for {metric} and {perturbation}.")
             selected["rank"] = selected.groupby("fraction")["mean"].rank(ascending=False, method="min")
             ranks = selected.pivot(index="population", columns="fraction", values="rank").reindex(
-                index=populations, columns=[0.1, 0.5, 1.0]
+                index=populations, columns=list(fractions)
             )
             values = ranks.map(lambda value: "--" if pd.isna(value) else str(int(value)))
-            values.columns = ["0.1", "0.5", "1.0"]
+            values.columns = [f"{fraction:.1f}" if fraction in (0.1, 0.5, 1.0) else f"{fraction:g}"
+                              for fraction in fractions]
             colors = pd.DataFrame("white", index=values.index, columns=values.columns)
             name = METRIC_PLOTS[metric][1]
             _write_table_pages(
@@ -631,10 +683,16 @@ def write_accuracy_tables(
     scopes = scopes or set()
     selected = frame[frame["metric"] == WEIGHTED_ACCURACY]
     for (target, perturbation), group in selected.groupby(["population", "perturbation"], sort=True):
-        if not (group["_condition"] == "perturbed").any():
-            continue
+        had_perturbed = (group["_condition"] == "perturbed").any()
         group = group[group["feature"].isin(populations)].copy()
-        if group.empty:
+        usable = group[
+            (group["_condition"] == "perturbed")
+            & (group["n_resamples"] > 0)
+            & group["mean"].notna()
+        ]
+        if usable.empty:
+            if had_perturbed:
+                LOGGER.warning("No perturbed weighted-Euclidean accuracy results for %s, %s.", target, perturbation)
             continue
         if group.duplicated(["feature", "fraction"]).any():
             raise ValueError(f"Duplicate accuracy results for {target}, {perturbation}.")
@@ -765,16 +823,26 @@ def load_weighted_assignments(
             "%s: no weighted assignments in %d of %d resamples.", report.label, empty_resamples, len(replicates)
         )
     if not frames:
-        raise ValueError(f"No weighted-Euclidean assignments available for {report.label} at {timestamp}.")
+        raise NoAssignmentsAvailable(f"No weighted-Euclidean assignments available for {report.label} at {timestamp}.")
     return pd.concat(frames, ignore_index=True)
 
 
 def write_assignment_details(
     reports: list[ReportInput], scenario: str, output_dir: Path, *,
     metrics_root: str | Path, pca_root: str | Path, scopes: set[str],
+    skip_unavailable: bool = False,
 ) -> int:
+    written = 0
     for report in reports:
-        assignments = load_weighted_assignments(report, scenario, metrics_root=metrics_root, pca_root=pca_root)
+        try:
+            assignments = load_weighted_assignments(
+                report, scenario, metrics_root=metrics_root, pca_root=pca_root
+            )
+        except (FileNotFoundError, NoAssignmentsAvailable) as error:
+            if not skip_unavailable:
+                raise
+            LOGGER.warning("Cannot create assignment table for %s: %s", report.label, error)
+            continue
         group_keys = ["replicate_name", "source_population"]
         counts = assignments.groupby(group_keys + ["nearest_population"]).size().rename("count").reset_index()
         counts["proportion"] = counts["count"] / counts.groupby(group_keys)["count"].transform("sum")
@@ -800,7 +868,8 @@ def write_assignment_details(
         detail = means.rename_axis(index="source_population", columns="nearest_population").stack().rename("mean_proportion").reset_index()
         detail = detail.merge(denominators, on="source_population", validate="many_to_one")
         detail.to_csv(output.with_name("assignments_data.tsv"), sep="\t", index=False)
-    return len(reports)
+        written += 1
+    return written
 
 
 def load_perturbation_scope_colors(
@@ -874,6 +943,7 @@ def _plot_metric(
     tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
     size_axis: int | None = None,
     vertical_markers: bool = False,
+    scope_description: str | None = None,
 ) -> bool:
     selected = frame[
         (frame["metric"] == metric)
@@ -962,11 +1032,16 @@ def _plot_metric(
             )
     if y_limits is not None:
         ax.set_ylim(*y_limits)
+    if metric in ACCURACY_METRICS:
+        ax.set_yticks(np.linspace(0, 1, 6))
     if size_axis is None:
         ax.set_xlim(-0.04, 1.04)
         ticks = np.linspace(0, 1, 6)
         ax.set_xticks(ticks, [f"{value:.1f}" for value in ticks])
-        ax.set_xlabel(f"Fraction of {population} removed", labelpad=10)
+        ax.set_xlabel(
+            "Fraction removed per population" if scope_description else f"Fraction of {population} removed",
+            labelpad=10,
+        )
     else:
         ax.set_xscale("log")
         ax.invert_xaxis()
@@ -975,7 +1050,11 @@ def _plot_metric(
         ax.set_xlabel(f"Number of {population} individuals (log scale)", labelpad=10)
     ax.tick_params(axis="y", pad=8)
     ax.set_ylabel(_metric_label(metric, feature), labelpad=12)
-    ax.set_title(f"{perturbation.capitalize()} perturbation of {population}", pad=14)
+    ax.set_title(
+        f"{perturbation.capitalize()} perturbation: {scope_description}"
+        if scope_description else f"{perturbation.capitalize()} perturbation of {population}",
+        pad=14,
+    )
     ax.grid(axis="y", color="#D8DDD2", linewidth=0.8)
     ax.set_axisbelow(True)
     ax.spines[["top", "right"]].set_visible(False)
@@ -1054,6 +1133,7 @@ def build_visualisation_report(
         raise ValueError(f"Unknown table selections: {sorted(set(table_selection).difference(TABLE_CHOICES))}")
     if perturbation_selection and set(perturbation_selection).difference(PERTURBATION_KINDS):
         raise ValueError("Perturbation type must be random or nonrandom.")
+    empirical = _scenario_config(config_path, scenario).get("source") == "eigenstrat"
     explicit_selection = bool(plot_selection or table_selection)
     selected_plots = (
         set(CENTROID_PAIR_METRICS) if centroid_distances_only else
@@ -1071,6 +1151,8 @@ def build_visualisation_report(
         reports = [
             report for report in reports if abs(report.fraction * 10 - round(report.fraction * 10)) < 1e-6
         ]
+    if not reports:
+        raise ValueError(f"No reports remain for timestamp {timestamp!r} after filtering fractions.")
     summary = load_report_summaries(reports, metrics_root=metrics_root)
     if centroid_distances_only:
         summary = summary[
@@ -1081,13 +1163,27 @@ def build_visualisation_report(
                 "No pairwise centroid distance results found. Regenerate stage-07 reports "
                 "with the updated report script using the saved stage-06 metrics."
             )
-    plot_frame = build_plot_frame(summary, populations)
-    y_limits = _shared_y_limits(plot_frame)
+    plot_input = summary
+    if selected_plots is not None:
+        needed_metrics = set(selected_plots)
+        if "Cumulative explained variance by first 10 PCs" in needed_metrics:
+            needed_metrics.add("Explained variance ratios")
+        needed_metrics.update(
+            metric for metric in ANGLE_METRICS if METRIC_PLOTS[metric][1] in selected_tables
+        )
+        if "accuracy" in selected_tables:
+            needed_metrics.add(WEIGHTED_ACCURACY)
+        plot_input = summary[summary["metric"].isin(needed_metrics)]
+    plot_frame = build_plot_frame(plot_input, populations)
+    y_limits = _shared_y_limits(plot_frame, vertical_markers=fine_grained)
     if target_selection:
         missing_targets = set(target_selection).difference(populations)
         if missing_targets:
             raise ValueError(f"No reports found for perturbation targets: {sorted(missing_targets)}")
     target_populations = [population for population in populations if not target_selection or population in target_selection]
+    scope_names = set(load_perturbation_scope_colors(scenario, config_path))
+    if size_axis is not None and scope_names.intersection(target_populations):
+        raise ValueError("--size-axis cannot be used for multi-population perturbation scopes.")
     plotting_frame = plot_frame[plot_frame["population"].isin(target_populations)]
     plotting_frame = plotting_frame[
         ~plotting_frame["metric"].isin(CENTROID_PAIR_METRICS[2:])
@@ -1097,6 +1193,10 @@ def build_visualisation_report(
         plotting_frame = plotting_frame[plotting_frame["perturbation"].isin(perturbation_selection)]
     if feature_selection:
         plotting_frame = plotting_frame[plotting_frame["feature"].isin(feature_selection)]
+    if empirical:
+        plotting_frame = plotting_frame[
+            (plotting_frame["n_resamples"] > 0) & plotting_frame["mean"].notna()
+        ]
     if selected_plots is not None:
         plotting_frame = plotting_frame[plotting_frame["metric"].isin(selected_plots)]
     if plot_selection:
@@ -1105,9 +1205,24 @@ def build_visualisation_report(
         ])
         missing_plots = selected_plots - available
         if missing_plots:
-            raise ValueError(
+            message = (
                 f"No perturbed results for selected plots: {sorted(missing_plots)}. "
                 "Check the filters and regenerate stage-07 reports if necessary."
+            )
+            if not empirical:
+                raise ValueError(message)
+            LOGGER.warning("%s These plots will not be generated.", message)
+            selected_plots -= missing_plots
+    if empirical and (selected_plots is None or selected_plots):
+        plot_keys = plotting_frame[
+            (plotting_frame["_condition"] == "perturbed")
+            & (plotting_frame["metric"] != "Explained variance ratios")
+        ][["metric", "feature", "population", "perturbation"]].drop_duplicates()
+        if len(plot_keys) > 1000:
+            LOGGER.warning(
+                "The selected empirical data would produce approximately %d plots, each in multiple formats. "
+                "Use --population and --feature to narrow the selection if needed.",
+                len(plot_keys),
             )
     population_colors = {}
     if selected_plots is None or selected_plots:
@@ -1130,13 +1245,24 @@ def build_visualisation_report(
     summary.to_csv(output_dir / "stage07_metric_summary.tsv", sep="\t", index=False)
     plot_frame.to_csv(output_dir / "plot_data.tsv", sep="\t", index=False)
 
+    ranking_count = accuracy_count = assignment_count = 0
     if selected_tables:
         table_frame = plot_frame
         if perturbation_selection:
             table_frame = table_frame[table_frame["perturbation"].isin(perturbation_selection)]
         model_populations = _configured_populations(config_path, scenario, table_frame)
-        scope_names = set(load_perturbation_scope_colors(scenario, config_path))
         model_populations = [population for population in model_populations if population not in scope_names]
+        projected_populations = _projected_sources(table_frame) if empirical else model_populations
+        ranking_fractions = (0.1, 0.5, 1.0)
+        if empirical:
+            ranking_rows = table_frame[
+                table_frame["metric"].isin(ANGLE_METRICS)
+                & (table_frame["_condition"] == "perturbed")
+                & table_frame["population"].isin(model_populations)
+                & (table_frame["n_resamples"] > 0)
+                & table_frame["mean"].notna()
+            ]
+            ranking_fractions = tuple(sorted(ranking_rows["fraction"].dropna().unique()))
         if table_selection:
             missing_tables = []
             for name in set(table_selection):
@@ -1154,18 +1280,21 @@ def build_visualisation_report(
                 if name == "accuracy":
                     candidates = candidates[
                         candidates["population"].isin(target_populations)
-                        & candidates["feature"].isin(model_populations)
+                        & candidates["feature"].isin(projected_populations)
                     ]
                 else:
                     candidates = candidates[
                         candidates["population"].isin(model_populations)
-                        & candidates["fraction"].isin([0.1, 0.5, 1.0])
+                        & candidates["fraction"].isin(ranking_fractions)
                     ]
                 if candidates.empty:
                     missing_tables.append(name)
             if missing_tables:
-                raise ValueError(f"No results available for selected tables: {sorted(missing_tables)}")
-        ranking_count = accuracy_count = assignment_count = 0
+                message = f"No results available for selected tables: {sorted(missing_tables)}"
+                if not empirical:
+                    raise ValueError(message)
+                LOGGER.warning("%s. These tables will not be generated.", message)
+                selected_tables -= set(missing_tables)
         if not model_populations:
             LOGGER.warning("No model populations found for ranking or accuracy tables in %s.", scenario)
         else:
@@ -1174,12 +1303,13 @@ def build_visualisation_report(
             )
             if angle_selection:
                 ranking_count = write_principal_angle_rankings(
-                    table_frame, model_populations, output_dir / "tables", metrics=angle_selection
+                    table_frame, model_populations, output_dir / "tables", metrics=angle_selection,
+                    fractions=ranking_fractions,
                 )
             if "accuracy" in selected_tables:
                 accuracy_count = write_accuracy_tables(
                     table_frame[table_frame["population"].isin(target_populations)],
-                    model_populations, output_dir / "tables", scopes=scope_names,
+                    projected_populations, output_dir / "tables", scopes=scope_names,
                 )
             LOGGER.info("Wrote %d principal-angle ranking tables and %d accuracy tables.", ranking_count, accuracy_count)
             if angle_selection and not ranking_count:
@@ -1198,10 +1328,28 @@ def build_visualisation_report(
             ]
             if not assignment_reports:
                 raise ValueError("No matching pathways found for assignment tables.")
-            assignment_count = write_assignment_details(
-                assignment_reports, scenario, output_dir / "tables",
-                metrics_root=metrics_root, pca_root=pca_root, scopes=scope_names,
-            )
+            if empirical:
+                missing_reports = [
+                    report for report in assignment_reports
+                    if not report_stage.resolve_aggregate_path(
+                        scenario, metrics_root=metrics_root,
+                        perturbation=report.label, timestamp=timestamp,
+                    ).is_file()
+                ]
+                if missing_reports:
+                    LOGGER.warning(
+                        "Cannot create assignment tables for %d pathways without stage-06 aggregate "
+                        "metrics: %s. Restore the stage-06 data and nonempty stage-05 PCA outputs if needed.",
+                        len(missing_reports), ", ".join(report.label for report in missing_reports),
+                    )
+                    missing_labels = {report.label for report in missing_reports}
+                    assignment_reports = [report for report in assignment_reports if report.label not in missing_labels]
+            if assignment_reports:
+                assignment_count = write_assignment_details(
+                    assignment_reports, scenario, output_dir / "tables",
+                    metrics_root=metrics_root, pca_root=pca_root, scopes=scope_names,
+                    skip_unavailable=empirical,
+                )
             LOGGER.info("Wrote %d weighted-Euclidean assignment tables.", assignment_count)
         if selected_plots == set():
             if not (ranking_count or accuracy_count or assignment_count):
@@ -1215,7 +1363,7 @@ def build_visualisation_report(
         for population in target_populations:
             for feature in features:
                 for perturbation in PERTURBATION_KINDS:
-                    if (centroid_distances_only or explicit_selection) and not (
+                    if (centroid_distances_only or explicit_selection or empirical) and not (
                         (metric_frame["feature"] == feature)
                         & (metric_frame["population"] == population)
                         & (metric_frame["perturbation"] == perturbation)
@@ -1247,11 +1395,20 @@ def build_visualisation_report(
                         tex_system=tex_system,
                         size_axis=size_axis,
                         vertical_markers=fine_grained,
+                        scope_description=(
+                            "all populations" if population == "all" and population in scope_names else
+                            f"populations with at least {population[2:]} individuals"
+                            if population in scope_names and re.fullmatch(r"ge\d+", population) else
+                            f"scope {population}" if population in scope_names else None
+                        ),
                     )
 
     if plots_written == 0:
+        if ranking_count or accuracy_count or assignment_count:
+            LOGGER.warning("No selected plots were generated; available tables were written to %s.", output_dir)
+            return output_dir
         raise ValueError(
-            f"No plots could be generated from stage 07 reports under "
+            f"No selected plots or tables could be generated from stage 07 reports under "
             f"{scenario_root}/{timestamp}"
         )
     LOGGER.info("Wrote %d plots from stage 07 reports to %s", plots_written, output_dir)

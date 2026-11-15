@@ -24,20 +24,25 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = PROJECT_ROOT / "conf" / "parameters" / "stdpopsim.yml"
 DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "data" / "00_visualise_demography"
 MODEL_TITLES = {
-    "OutOfAfrica_3G09": "Three population out-of-Africa",
-    "AncientEurope_4A21": "Multi-population model of ancient Europe",
-    "PapuansOutOfAfrica_10J19": "Out-of-Africa with archaic admixture into Papuans",
+    "OutOfAfrica_3G09": "Three-population out-of-Africa",
+    "AncientEurope_4A21": "Multi-population model\nof ancient Europe",
+    "PapuansOutOfAfrica_10J19": "Out-of-Africa with archaic\nadmixture into Papuans",
 }
 
 matplotlib.rcParams.update(
     {
-        "font.family": "serif",
-        "font.serif": ["Palatino", "Palatino Linotype", "Book Antiqua", "DejaVu Serif"],
-        "font.size": 13,
-        "axes.titlesize": 16,
-        "axes.labelsize": 14,
-        "xtick.labelsize": 12,
-        "ytick.labelsize": 12,
+        "font.family": "sans-serif",
+        "font.sans-serif": ["DejaVu Sans"],
+        "font.size": 18,
+        "text.color": "#1c275a",
+        "axes.labelcolor": "#1c275a",
+        "xtick.color": "#1c275a",
+        "ytick.color": "#1c275a",
+        "axes.titlesize": 20,
+        "axes.labelsize": 18,
+        "xtick.labelsize": 16,
+        "ytick.labelsize": 16,
+        "mathtext.fontset": "dejavusans",
         "mathtext.default": "regular",
     }
 )
@@ -110,6 +115,8 @@ def plot_demographic_model(
     output_root: str | Path,
     tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
 ) -> list[Path]:
+    if scenario.get("source") == "eigenstrat":
+        raise ValueError(f"Scenario '{scenario_name}' uses empirical data and has no demographic model.")
     colors = scenario.get("population_colors")
     if not isinstance(colors, dict) or not all(
         isinstance(population, str)
@@ -130,9 +137,9 @@ def plot_demographic_model(
             f"{', '.join(missing_colors)}."
         )
 
-    figure_width = max(6.0, 0.55 * len(graph_demes) + 1.8)
+    figure_width = max(5.8, 0.50 * len(graph_demes) + 1.6)
     figure, axes = plt.subplots(
-        figsize=(figure_width, figure_width * 0.875),
+        figsize=(figure_width, figure_width * 0.9),
         layout="constrained",
     )
     positions = find_positions(graph)
@@ -167,6 +174,8 @@ def plot_demographic_model(
     )
 
     axes.set_ylabel("Time (Generations)")
+    if len(graph_demes) > 5:
+        plt.setp(axes.get_xticklabels(), rotation=35, ha="right", rotation_mode="anchor")
 
     output_dir = Path(output_root) / scenario_name
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -174,6 +183,7 @@ def plot_demographic_model(
         output_dir / f"{scenario['model']}.pdf",
         output_dir / f"{scenario['model']}.png",
         output_dir / f"{scenario['model']}.pgf",
+        output_dir / f"{scenario['model']}.svg",
     ]
     figure.savefig(outputs[0], bbox_inches="tight", pad_inches=0.15)
     figure.savefig(outputs[1], dpi=180, bbox_inches="tight", pad_inches=0.15)
@@ -181,8 +191,9 @@ def plot_demographic_model(
         figure,
         outputs[2],
         tex_system=tex_system,
-        reference_font_size=13,
+        reference_font_size=18,
     )
+    figure.savefig(outputs[3], bbox_inches="tight", pad_inches=0.15)
     plt.close(figure)
     return outputs
 
@@ -194,7 +205,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--scenario",
         action="append",
-        help="Scenario key from stdpopsim.yml; repeat to select multiple. Defaults to all.",
+        help="Scenario key from stdpopsim.yml; repeat to select multiple. Defaults to simulated scenarios.",
     )
     parser.add_argument("--config", default=str(DEFAULT_CONFIG))
     parser.add_argument("--output-root", default=str(DEFAULT_OUTPUT_ROOT))
@@ -205,7 +216,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = build_parser().parse_args()
     scenarios = load_scenarios(args.config)
-    selected = args.scenario or list(scenarios)
+    selected = args.scenario or [
+        name for name, scenario in scenarios.items() if scenario.get("source") != "eigenstrat"
+    ]
     unknown = sorted(set(selected).difference(scenarios))
     if unknown:
         raise ValueError(f"Unknown scenario(s): {', '.join(unknown)}.")
