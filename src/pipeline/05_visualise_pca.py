@@ -401,8 +401,7 @@ def plot_single_pca(
             fig,
             output_path.with_suffix(".pgf"),
             tex_system=tex_system,
-            reference_font_size=10,
-        )
+            )
         plt.close(fig)
         outputs.append(output_path)
         outputs.append(output_path.with_suffix(".svg"))

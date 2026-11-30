@@ -6,4 +6,4 @@ usenorm: "YES"  # whether to normalize each SNP by a quantity related to allele 
 altnormstyle: "YES"  # Affects very subtle details in normalization formula
 lsqproject: "YES"  # PCA projections is carried out by solving least squares equations rather than an orthogonal projection step
 numchrom: 22  # the autosome in the data set
-smartpca_executable: "smartpca"  # "/Users/anastasia/miniforge3/envs/eigensoft/bin/smartpca"
+smartpca_executable: "smartpca"  # "e.g. /Users/anastasia/miniforge3/envs/eigensoft/bin/smartpca"

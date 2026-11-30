@@ -191,7 +191,6 @@ def plot_demographic_model(
         figure,
         outputs[2],
         tex_system=tex_system,
-        reference_font_size=18,
     )
     figure.savefig(outputs[3], bbox_inches="tight", pad_inches=0.15)
     plt.close(figure)

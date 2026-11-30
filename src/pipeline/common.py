@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import sys
-from fractions import Fraction
 from typing import Sequence
 
 import numpy as np
@@ -60,7 +59,6 @@ def save_pgf_figure(
     path: str | Path,
     *,
     tex_system: str,
-    reference_font_size: float,
 ) -> None:
     """Save a PGF fragment that inherits font settings from its LaTeX document."""
 
@@ -80,21 +78,10 @@ def save_pgf_figure(
         "\\begingroup%\n\\providecommand{\\mathdefault}[1]{#1}%",
         1,
     )
-    font_pattern = re.compile(r"\\fontsize\{([\d.]+)\}\{([\d.]+)\}\\selectfont")
-    reference = Fraction(str(reference_font_size))
-
-    def relative_font_size(match: re.Match[str]) -> str:
-        font_size = Fraction(match.group(1)).limit_denominator(1000) / reference
-        baseline_size = Fraction(match.group(2)).limit_denominator(1000) / reference
-        return (
-            r"\fontsize{\dimexpr\f@size pt*"
-            f"{font_size.numerator}/{font_size.denominator}"
-            r"\relax}{\dimexpr\f@size pt*"
-            f"{baseline_size.numerator}/{baseline_size.denominator}"
-            r"\relax}\selectfont"
-        )
-
-    pgf_path.write_text(font_pattern.sub(relative_font_size, contents))
+    contents = re.sub(r"\\fontsize\{[\d.]+\}\{[\d.]+\}", "", contents)
+    contents = re.sub(r"\\fontfamily\{[^}]*\}", "", contents)
+    contents = re.sub(r"\\(rm|sf|tt)family", "", contents)
+    pgf_path.write_text(contents)
 
 
 def configure_stage_logging(

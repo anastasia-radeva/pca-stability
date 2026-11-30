@@ -134,15 +134,26 @@ ACCURACY_METRICS = (
     "Projection Euclidean source-population accuracy (PC1-PC2)",
     "Projection Weighted Euclidean source-population accuracy (PC1-PC2)",
 )
-ACCURACY_Y_LIMITS = (-0.05, 1.3)
-ACCURACY_Y_LIMITS_VERTICAL = (-0.05, 1.6)
+ACCURACY_Y_LIMITS = (-0.05, 1.6)
 WEIGHTED_ACCURACY = ACCURACY_METRICS[2]
 ANGLE_METRICS = (
     "Largest principal angle",
     "Average principal angle",
     "Smallest principal angle",
 )
-DEFAULT_TABLE_CHOICES = ("angle-largest", "angle-average", "angle-smallest", "accuracy")
+PCS_THRESHOLD_METRIC = "PCs to explain variance threshold"
+ANGLE_PLAIN_Y_TICK_STEP = 0.5
+# Taller rows keep the mean and variance lines of each accuracy/PCs-80% cell apart.
+EFFECT_TABLE_ROW_HEIGHT = 0.7
+# Table row order: modern, Papuan and Ghost first, then Neanderthal, then Denisovan.
+PAPUAN_ROW_ORDER = (
+    "YRI", "CEU", "CHB", "Papuan", "Ghost", "NeaA", "Nea1", "DenA", "Den1", "Den2",
+)
+ANCIENT_EUROPE_ROW_ORDER = (
+    "OOA", "WA", "NE", "ANA", "CHG", "WHG", "EHG", "NEO", "YAM", "Bronze",
+)
+TABLE_ROW_ORDER = PAPUAN_ROW_ORDER + ANCIENT_EUROPE_ROW_ORDER
+DEFAULT_TABLE_CHOICES = ("angle-largest", "angle-average", "angle-smallest", "accuracy", "pcs-to-80pct-variance")
 TABLE_CHOICES = (*DEFAULT_TABLE_CHOICES, "assignments")
 INCREASE_COLOR = "#e8c5c0"
 DECREASE_COLOR = "#c4d6df"
@@ -417,6 +428,11 @@ def build_plot_frame(frame: pd.DataFrame, populations: list[str]) -> pd.DataFram
     return _add_top_pc_cumulative_variance(combined)
 
 
+def _format_variance(value: float) -> str:
+    """Format a variance to 4 decimals, keeping exact zero as ``0``."""
+    return "0" if value == 0 else f"{value:.4f}"
+
+
 def _add_top_pc_cumulative_variance(frame: pd.DataFrame, pc_count: int = 10) -> pd.DataFrame:
     explained = frame[frame["metric"] == "Explained variance ratios"].copy()
     if explained.empty:
@@ -507,9 +523,7 @@ def _scale_group(metric: str) -> tuple[str, ...]:
     return ()
 
 
-def _shared_y_limits(
-    frame: pd.DataFrame, *, vertical_markers: bool = False
-) -> dict[tuple[str, str], tuple[float, float]]:
+def _shared_y_limits(frame: pd.DataFrame) -> dict[tuple[str, str], tuple[float, float]]:
     """Return common metric/feature limits across every population and mode.
 
     Metrics listed in SHARED_SCALE_GROUPS share one range across all
@@ -531,9 +545,7 @@ def _shared_y_limits(
     limits: dict[tuple[str, str], tuple[float, float]] = {}
     for (metric, feature), row in feature_ranges.iterrows():
         if metric in ACCURACY_METRICS:
-            limits[(str(metric), str(feature))] = (
-                ACCURACY_Y_LIMITS_VERTICAL if vertical_markers else ACCURACY_Y_LIMITS
-            )
+            limits[(str(metric), str(feature))] = ACCURACY_Y_LIMITS
             continue
         shared = _scale_group(str(metric))
         low, high = shared_ranges[shared] if shared else (row["low"], row["high"])
@@ -580,6 +592,28 @@ def _projected_sources(frame: pd.DataFrame) -> list[str]:
     )
 
 
+def _wash(color: str, strength: float = 0.3) -> str:
+    """Blend a colour towards white."""
+
+    rgb = np.array(matplotlib.colors.to_rgb(color))
+    return matplotlib.colors.to_hex((1 - strength) * np.ones(3) + strength * rgb)
+
+
+def _strip_caption_elements(figure) -> None:
+    """Remove titles, legends and notes; the LaTeX caption supplies them for PGF output."""
+
+    for ax in figure.axes:
+        ax.set_title("")
+        if ax.get_legend() is not None:
+            ax.get_legend().remove()
+    for legend in list(figure.legends):
+        legend.remove()
+    for text in list(figure.texts):
+        text.remove()
+    # Recompute the layout so space reserved for the removed legend is released.
+    figure.canvas.draw()
+
+
 def _write_table_pages(
     values: pd.DataFrame,
     colors: pd.DataFrame,
@@ -588,8 +622,19 @@ def _write_table_pages(
     title: str,
     note: str,
     paginate: bool = True,
+    formats: tuple[str, ...] = ("pdf", "png"),
+    row_colors: dict[str, str] | None = None,
+    column_colors: dict[str, str] | None = None,
+    tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
+    row_label_width: float | str | None = None,
+    row_height: float = 0.43,
+    split_lines: bool = False,
 ) -> None:
-    """Render a table as one figure or bounded pages."""
+    """Render a table as one figure or bounded pages.
+
+    ``row_label_width`` sets the row-name column: ``"match"`` makes it as wide as the data columns,
+    a float multiplies its automatic width. ``row_height`` is the figure height in inches per row.
+    """
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     values.to_csv(output_path.with_suffix(".tsv"), sep="\t", index_label="population")
@@ -607,7 +652,7 @@ def _write_table_pages(
         for columns in col_chunks:
             page += 1
             subset = rows[columns]
-            figure, ax = plt.subplots(figsize=(max(6, 2.7 + 1.15 * len(columns)), 2.0 + 0.43 * len(rows)))
+            figure, ax = plt.subplots(figsize=(max(6, 2.7 + 1.15 * len(columns)), 2.0 + row_height * len(rows)))
             ax.axis("off")
             ax.set_title(f"{title}" + (f"  ({page}/{page_count})" if page_count > 1 else ""), fontsize=14, pad=12)
             table = ax.table(
@@ -620,27 +665,74 @@ def _write_table_pages(
             )
             table.auto_set_font_size(False)
             table.set_fontsize(9)
+            if row_label_width is not None:
+                # Measure the automatic widths once, then set the row-name column explicitly.
+                figure.canvas.draw()
+                auto_label_width = table[(1, -1)].get_width()
+                data_width = table[(1, 0)].get_width()
+                target = data_width if row_label_width == "match" else auto_label_width * row_label_width
+                # Matplotlib re-fits auto-sized columns on every draw; keep the explicit width.
+                table._autoColumns = [col for col in table._autoColumns if col != -1]
+                for row in range(1, len(subset) + 1):
+                    table[(row, -1)].set_width(target)
             for (row, column), cell in table.get_celld().items():
                 cell.set_edgecolor("#d8ddd2")
                 cell.set_linewidth(0.5)
                 if row == 0 or column == -1:
                     cell.set_facecolor("#edf1e8")
                     cell.set_text_props(weight="bold")
+                if column == -1:
+                    cell.set_text_props(ha="center")
+                # Centre each line of multi-line cells (mean and variance).
+                cell.get_text().set_multialignment("center")
+            if row_colors:
+                for row_index, label in enumerate(subset.index, start=1):
+                    if label in row_colors:
+                        table[(row_index, -1)].set_facecolor(_wash(row_colors[label]))
+            if column_colors:
+                for column_index, label in enumerate(columns):
+                    if label in column_colors:
+                        table[(0, column_index)].set_facecolor(_wash(column_colors[label]))
+            if split_lines:
+                # Place mean (upper line) and variance (lower line) separately so the variance
+                # sits lower and slightly left of the cell centre.
+                for (row, column), cell in table.get_celld().items():
+                    text = cell.get_text().get_text()
+                    if row == 0 or column == -1 or "\n" not in text:
+                        continue
+                    mean_text, variance_text = text.split("\n", 1)
+                    x0, y0 = cell.get_xy()
+                    width, height = cell.get_width(), cell.get_height()
+                    cell.get_text().set_text("")
+                    center_x = x0 + width / 2
+                    center_y = y0 + height / 2
+                    ax.text(center_x, center_y + 0.14 * height, mean_text, transform=ax.transAxes,
+                            ha="center", va="center", fontsize=9)
+                    ax.text(center_x - 0.04 * width, center_y - 0.2 * height, variance_text,
+                            transform=ax.transAxes, ha="center", va="center", fontsize=9)
             figure.text(0.5, 0.02, note, ha="center", va="bottom", fontsize=8, wrap=True)
             figure.tight_layout(rect=(0.12, 0.08, 0.99, 0.97))
             suffix = f"_p{page}" if page_count > 1 else ""
-            for extension in ("pdf", "png"):
-                figure.savefig(output_path.with_name(output_path.name + suffix).with_suffix(f".{extension}"),
-                               dpi=180, bbox_inches="tight")
+            # PGF last, because it strips the caption elements from the figure.
+            for extension in sorted(formats, key=lambda item: item == "pgf"):
+                target = output_path.with_name(output_path.name + suffix).with_suffix(f".{extension}")
+                if extension == "pgf":
+                    _strip_caption_elements(figure)
+                    save_pgf_figure(figure, target, tex_system=tex_system)
+                else:
+                    figure.savefig(target, dpi=180, bbox_inches="tight")
             plt.close(figure)
 
 
 def write_principal_angle_rankings(
     frame: pd.DataFrame, populations: list[str], output_dir: Path, *,
+    population_colors: dict[str, str],
     metrics: tuple[str, ...] = ANGLE_METRICS,
     fractions: tuple[float, ...] = (0.1, 0.5, 1.0),
+    tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
 ) -> int:
     count = 0
+    columns = [f"{fraction:.1f}" for fraction in fractions]
     for perturbation in PERTURBATION_KINDS:
         for metric in metrics:
             selected = frame[
@@ -655,32 +747,53 @@ def write_principal_angle_rankings(
                 continue
             if selected.duplicated(["population", "fraction"]).any():
                 raise ValueError(f"Duplicate principal-angle results for {metric} and {perturbation}.")
-            selected["rank"] = selected.groupby("fraction")["mean"].rank(ascending=False, method="min")
-            ranks = selected.pivot(index="population", columns="fraction", values="rank").reindex(
-                index=populations, columns=list(fractions)
-            )
-            values = ranks.map(lambda value: "--" if pd.isna(value) else str(int(value)))
-            values.columns = [f"{fraction:.1f}" if fraction in (0.1, 0.5, 1.0) else f"{fraction:g}"
-                              for fraction in fractions]
-            colors = pd.DataFrame("white", index=values.index, columns=values.columns)
+            ranked = selected.sort_values(["fraction", "mean", "population"], ascending=[True, False, True])
+            ranked["rank"] = ranked.groupby("fraction").cumcount() + 1
+            row_labels = [str(rank) for rank in range(1, len(populations) + 1)]
+            values = pd.DataFrame("--", index=row_labels, columns=columns)
+            colors = pd.DataFrame("#ffffff", index=row_labels, columns=columns)
+            for row in ranked.itertuples(index=False):
+                label = str(int(row.rank))
+                column = f"{row.fraction:.1f}"
+                variance = _format_variance(row.sd ** 2) if row.n_resamples >= 2 else "--"
+                values.loc[label, column] = f"{row.population}\nmean={row.mean:.4g}\nvar={variance}"
+                colors.loc[label, column] = _wash(population_colors.get(row.population, "#ffffff"))
             name = METRIC_PLOTS[metric][1]
             _write_table_pages(
                 values, colors, output_dir / "rankings" / perturbation / name,
                 title=f"{metric}: {perturbation} removal",
-                note="Rank 1 = largest mean angle; ties share a rank. 1.0 = population removal; -- = unavailable.",
+                note=("Rank 1 = largest mean angle; ties broken by population name. "
+                      "Cells: population, mean and variance across resamples."),
+                paginate=False,
+                formats=("png", "pgf"),
+                tex_system=tex_system,
+                row_label_width=2.0,
             )
-            selected[["population", "fraction", "mean", "n_resamples", "rank"]].to_csv(
+            ranked[["rank", "population", "fraction", "mean", "sd", "n_resamples"]].to_csv(
                 output_dir / "rankings" / perturbation / f"{name}_data.tsv", sep="\t", index=False
             )
             count += 1
     return count
 
 
+def _order_table_rows(populations: list[str]) -> list[str]:
+    """Known model populations in their configured table order; unknown ones follow alphabetically."""
+
+    rank = {population: index for index, population in enumerate(TABLE_ROW_ORDER)}
+    return sorted(populations, key=lambda population: (rank.get(population, len(rank)), population))
+
+
 def write_accuracy_tables(
-    frame: pd.DataFrame, populations: list[str], output_dir: Path, *, scopes: set[str] | None = None
+    frame: pd.DataFrame, populations: list[str], output_dir: Path, *,
+    population_colors: dict[str, str],
+    scopes: set[str] | None = None,
+    tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
 ) -> int:
     count = 0
     scopes = scopes or set()
+    populations = _order_table_rows(populations)
+    row_colors = {population: population_colors[population] for population in populations
+                  if population in population_colors}
     selected = frame[frame["metric"] == WEIGHTED_ACCURACY]
     for (target, perturbation), group in selected.groupby(["population", "perturbation"], sort=True):
         had_perturbed = (group["_condition"] == "perturbed").any()
@@ -696,23 +809,6 @@ def write_accuracy_tables(
             continue
         if group.duplicated(["feature", "fraction"]).any():
             raise ValueError(f"Duplicate accuracy results for {target}, {perturbation}.")
-        fractions = sorted(group["fraction"].dropna().unique())
-        columns = [f"{fraction:g}" for fraction in fractions]
-        values = pd.DataFrame("--", index=populations, columns=columns)
-        colors = pd.DataFrame("white", index=populations, columns=columns)
-        group["variance"] = np.where(group["n_resamples"] >= 2, group["sd"] ** 2, np.nan)
-        for row in group.itertuples(index=False):
-            column = f"{row.fraction:g}"
-            if pd.isna(row.mean) or row.n_resamples < 1:
-                continue
-            variance = "--" if pd.isna(row.variance) else f"{row.variance:.4g}"
-            missing_test = row.fraction != 0 and (pd.isna(row.p_value) or pd.isna(row.rank_biserial))
-            values.loc[row.feature, column] = f"{row.mean:.3f}{'?' if missing_test else ''}\nv={variance}"
-            if row.fraction != 0 and pd.notna(row.p_value) and pd.notna(row.rank_biserial) and row.p_value <= 0.001:
-                if row.rank_biserial >= 0.65:
-                    colors.loc[row.feature, column] = INCREASE_COLOR
-                elif row.rank_biserial <= -0.65:
-                    colors.loc[row.feature, column] = DECREASE_COLOR
         if target in scopes:
             scope_match = re.fullmatch(r"ge(\d+)", str(target))
             if target == "all":
@@ -726,15 +822,91 @@ def write_accuracy_tables(
         else:
             output = output_dir / "accuracy" / perturbation / _safe_name(str(target))
             title = f"Weighted Euclidean accuracy: {perturbation} removal of {target}"
-        _write_table_pages(
-            values, colors, output,
+        _write_effect_table(
+            group, row_key="feature", row_labels=populations, output=output,
             title=title,
-            note=("Mean and sample variance across resamples. Red: p <= 0.001, r >= 0.65; "
-                  "blue: p <= 0.001, r <= -0.65. Uncorrected p; ? = test unavailable."),
-            paginate=False,
+            note=("Mean and sample variance across resamples. Red: p <= 0.001, RBC >= 0.65; "
+                  "blue: p <= 0.001, RBC <= -0.65."),
+            row_colors=row_colors,
+            tex_system=tex_system,
         )
-        group[["feature", "fraction", "mean", "variance", "n_resamples", "p_value", "rank_biserial"]].to_csv(
-            output.with_name(output.name + "_data.tsv"), sep="\t", index=False
+        count += 1
+    return count
+
+
+def _write_effect_table(
+    group: pd.DataFrame, *, row_key: str, row_labels: list[str], output: Path,
+    title: str, note: str, row_colors: dict[str, str], tex_system: str,
+) -> None:
+    """Write mean/variance cells with significance colouring, one row per row_key."""
+
+    fractions = sorted(group["fraction"].dropna().unique())
+    columns = [f"{fraction:g}" for fraction in fractions]
+    values = pd.DataFrame("--", index=row_labels, columns=columns)
+    colors = pd.DataFrame("#ffffff", index=row_labels, columns=columns)
+    group = group.assign(variance=np.where(group["n_resamples"] >= 2, group["sd"] ** 2, np.nan))
+    for row in group.itertuples(index=False):
+        if pd.isna(row.mean) or row.n_resamples < 1:
+            continue
+        label = getattr(row, row_key)
+        column = f"{row.fraction:g}"
+        variance = "--" if pd.isna(row.variance) else _format_variance(row.variance)
+        missing_test = row.fraction != 0 and (pd.isna(row.p_value) or pd.isna(row.rank_biserial))
+        values.loc[label, column] = f"{row.mean:.3f}{'?' if missing_test else ''}\nv={variance}"
+        if row.fraction != 0 and pd.notna(row.p_value) and pd.notna(row.rank_biserial) and row.p_value <= 0.001:
+            if row.rank_biserial >= 0.65:
+                colors.loc[label, column] = INCREASE_COLOR
+            elif row.rank_biserial <= -0.65:
+                colors.loc[label, column] = DECREASE_COLOR
+    _write_table_pages(
+        values, colors, output,
+        title=title,
+        note=note,
+        paginate=False,
+        formats=("png", "pgf"),
+        row_colors=row_colors,
+        tex_system=tex_system,
+        row_label_width="match",
+        row_height=EFFECT_TABLE_ROW_HEIGHT,
+        split_lines=True,
+    )
+    group[[row_key, "fraction", "mean", "variance", "n_resamples", "p_value", "rank_biserial"]].to_csv(
+        output.with_name(output.name + "_data.tsv"), sep="\t", index=False
+    )
+
+
+def write_pcs_threshold_tables(
+    frame: pd.DataFrame, populations: list[str], output_dir: Path, *,
+    population_colors: dict[str, str],
+    tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
+) -> int:
+    """One table per perturbation: rows are perturbed populations, columns are fractions."""
+
+    count = 0
+    populations = _order_table_rows(populations)
+    row_colors = {population: population_colors[population] for population in populations
+                  if population in population_colors}
+    for perturbation in PERTURBATION_KINDS:
+        selected = frame[
+            (frame["metric"] == PCS_THRESHOLD_METRIC)
+            & (frame["perturbation"] == perturbation)
+            & frame["_condition"].isin(["baseline", "perturbed"])
+            & frame["population"].isin(populations)
+            & (frame["n_resamples"] > 0)
+            & frame["mean"].notna()
+        ]
+        if selected.empty or not (selected["fraction"] != 0).any():
+            continue
+        if selected.duplicated(["population", "fraction"]).any():
+            raise ValueError(f"Duplicate PCs-threshold results for {perturbation}.")
+        _write_effect_table(
+            selected, row_key="population", row_labels=populations,
+            output=output_dir / "pcs-to-80pct-variance" / perturbation / "pcs-to-80pct-variance",
+            title=f"PCs for 80% variance: {perturbation} removal",
+            note=("Mean and sample variance of the number of PCs across resamples. Red: p <= 0.001, RBC >= 0.65; "
+                  "blue: p <= 0.001, RBC <= -0.65."),
+            row_colors=row_colors,
+            tex_system=tex_system,
         )
         count += 1
     return count
@@ -827,6 +999,68 @@ def load_weighted_assignments(
     return pd.concat(frames, ignore_index=True)
 
 
+def _heat_color(value: float) -> str:
+    """White-to-green heat colour for a proportion in [0, 1]."""
+
+    return matplotlib.colors.to_hex(
+        (1 - value) * np.ones(3) + value * np.array(matplotlib.colors.to_rgb("#9db17c"))
+    )
+
+
+def _assignment_means(assignments: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
+    """Mean within-resample share of each source population assigned to each destination."""
+
+    group_keys = ["replicate_name", "source_population"]
+    counts = assignments.groupby(group_keys + ["nearest_population"]).size().rename("count").reset_index()
+    counts["proportion"] = counts["count"] / counts.groupby(group_keys)["count"].transform("sum")
+    denominators = counts.groupby("source_population")["replicate_name"].nunique().rename("n_resamples")
+    sources = sorted(counts["source_population"].unique())
+    destinations = sorted(counts["nearest_population"].unique())
+    totals = counts.groupby(["source_population", "nearest_population"])["proportion"].sum()
+    means = totals.unstack(fill_value=0).reindex(index=sources, columns=destinations, fill_value=0)
+    return means.div(denominators, axis=0), denominators
+
+
+def write_removal_assignment_summary(
+    removal_root: Path, output_dir: Path, *,
+    population_colors: dict[str, str],
+    tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
+) -> int:
+    """Rows are removed populations; cells are where their projections get assigned.
+
+    Reads the per-removal `assignments_data.tsv` files written by `write_assignment_details`.
+    """
+
+    rows: dict[str, pd.Series] = {}
+    for data_path in sorted(removal_root.glob("remove_population_*/assignments_data.tsv")):
+        removed = data_path.parent.name.removeprefix("remove_population_")
+        detail = pd.read_csv(data_path, sep="\t")
+        means = detail.pivot(index="source_population", columns="nearest_population", values="mean_proportion")
+        if removed in means.index:
+            rows[removed] = means.loc[removed]
+    if not rows:
+        return 0
+    summary = pd.DataFrame(rows).T.fillna(0.0)
+    summary = summary.loc[_order_table_rows(list(summary.index)), _order_table_rows(list(summary.columns))]
+    output = output_dir / "assignments-summary" / "remove_population_summary"
+    _write_table_pages(
+        summary.map(lambda value: f"{value:.3f}"), summary.map(_heat_color), output,
+        title="Weighted Euclidean assignments: removed population",
+        note=("Rows: removed populations; columns: assigned populations. "
+              "Values are mean within-resample proportions of each removed population's projections."),
+        paginate=False,
+        formats=("png", "pgf"),
+        row_colors=population_colors,
+        column_colors=population_colors,
+        tex_system=tex_system,
+    )
+    detail = summary.rename_axis(index="removed_population", columns="assigned_population")
+    detail.stack().rename("mean_proportion").reset_index().to_csv(
+        output.with_name("remove_population_summary_data.tsv"), sep="\t", index=False
+    )
+    return 1
+
+
 def write_assignment_details(
     reports: list[ReportInput], scenario: str, output_dir: Path, *,
     metrics_root: str | Path, pca_root: str | Path, scopes: set[str],
@@ -843,19 +1077,9 @@ def write_assignment_details(
                 raise
             LOGGER.warning("Cannot create assignment table for %s: %s", report.label, error)
             continue
-        group_keys = ["replicate_name", "source_population"]
-        counts = assignments.groupby(group_keys + ["nearest_population"]).size().rename("count").reset_index()
-        counts["proportion"] = counts["count"] / counts.groupby(group_keys)["count"].transform("sum")
-        denominators = counts.groupby("source_population")["replicate_name"].nunique().rename("n_resamples")
-        sources = sorted(counts["source_population"].unique())
-        destinations = sorted(counts["nearest_population"].unique())
-        totals = counts.groupby(["source_population", "nearest_population"])["proportion"].sum()
-        means = totals.unstack(fill_value=0).reindex(index=sources, columns=destinations, fill_value=0)
-        means = means.div(denominators, axis=0)
+        means, denominators = _assignment_means(assignments)
         values = means.map(lambda value: f"{value:.3f}")
-        colors = means.map(lambda value: matplotlib.colors.to_hex(
-            (1 - value) * np.ones(3) + value * np.array(matplotlib.colors.to_rgb("#9db17c"))
-        ))
+        colors = means.map(_heat_color)
         category = "scopes" if report.population in scopes else "populations"
         output = output_dir / "assignments" / category / report.perturbation / report.label / "assignments"
         _write_table_pages(
@@ -930,8 +1154,25 @@ def load_population_colors(
     return colors
 
 
-def _plot_metric(
+def _select_metric_rows(
     frame: pd.DataFrame,
+    *,
+    metric: str,
+    feature: str,
+    population: str,
+    perturbation: str,
+) -> pd.DataFrame:
+    return frame[
+        (frame["metric"] == metric)
+        & (frame["feature"] == feature)
+        & (frame["population"] == population)
+        & (frame["perturbation"] == perturbation)
+    ].sort_values("fraction")
+
+
+def _draw_metric_axis(
+    ax,
+    selected: pd.DataFrame,
     *,
     metric: str,
     feature: str,
@@ -939,22 +1180,15 @@ def _plot_metric(
     population_color: str,
     perturbation: str,
     y_limits: tuple[float, float] | None,
-    output_path: Path,
-    tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
     size_axis: int | None = None,
-    vertical_markers: bool = False,
     scope_description: str | None = None,
+    plain: bool = False,
 ) -> bool:
-    selected = frame[
-        (frame["metric"] == metric)
-        & (frame["feature"] == feature)
-        & (frame["population"] == population)
-        & (frame["perturbation"] == perturbation)
-    ].sort_values("fraction")
-    if selected.empty:
-        return False
+    """Draw one metric panel onto ``ax``; return whether significance results were annotated.
 
-    fig, ax = plt.subplots(figsize=(9, 6), layout="constrained")
+    With ``plain``, significance markers and effect sizes are omitted, the y-axis is
+    tightened to the plotted range, and no title or y-label is drawn.
+    """
     if size_axis is not None:
         selected = selected[selected["fraction"] < 1]
     x_values = selected["fraction"].to_numpy(dtype=float)
@@ -993,9 +1227,10 @@ def _plot_metric(
             label="95% resample interval",
         )
     has_test_results = False
-    for x, y, fraction, p_value, effect in zip(
+    annotation_points = () if plain else zip(
         x_values, means, selected["fraction"], selected["p_value"], selected["rank_biserial"], strict=True
-    ):
+    )
+    for x, y, fraction, p_value, effect in annotation_points:
         if fraction == 0 or pd.isna(p_value) or not np.isfinite(y):
             continue
         has_test_results = True
@@ -1014,7 +1249,6 @@ def _plot_metric(
             textcoords="offset points",
             ha="center",
             va="bottom",
-            rotation=90 if vertical_markers else 0,
             fontsize=11 * PLOT_FONT_SCALE,
             annotation_clip=False,
         )
@@ -1022,11 +1256,11 @@ def _plot_metric(
             ax.annotate(
                 f"r={effect:+.2f}",
                 (x, y),
-                xytext=(0, 36 if vertical_markers else 23),
+                xytext=(0, 36),
                 textcoords="offset points",
                 ha="center",
                 va="bottom",
-                rotation=90 if vertical_markers else 0,
+                rotation=90,
                 fontsize=8 * PLOT_FONT_SCALE,
                 annotation_clip=False,
             )
@@ -1034,6 +1268,8 @@ def _plot_metric(
         ax.set_ylim(*y_limits)
     if metric in ACCURACY_METRICS:
         ax.set_yticks(np.linspace(0, 1, 6))
+    elif plain and metric in ANGLE_METRICS:
+        ax.set_yticks(np.arange(0, ax.get_ylim()[1], ANGLE_PLAIN_Y_TICK_STEP))
     if size_axis is None:
         ax.set_xlim(-0.04, 1.04)
         ticks = np.linspace(0, 1, 6)
@@ -1048,16 +1284,84 @@ def _plot_metric(
         ax.set_xticks(x_values, [f"{value:g}" for value in x_values], rotation=45)
         ax.minorticks_off()
         ax.set_xlabel(f"Number of {population} individuals (log scale)", labelpad=10)
-    ax.tick_params(axis="y", pad=8)
-    ax.set_ylabel(_metric_label(metric, feature), labelpad=12)
-    ax.set_title(
-        f"{perturbation.capitalize()} perturbation: {scope_description}"
-        if scope_description else f"{perturbation.capitalize()} perturbation of {population}",
-        pad=14,
-    )
+    if plain and metric in ANGLE_METRICS:
+        ax.xaxis.label.set_fontsize(24 * PLOT_FONT_SCALE)
+    ax.tick_params(axis="y", pad=20 if plain else 8)
+    if not plain:
+        ax.set_ylabel(_metric_label(metric, feature), labelpad=12)
+        ax.set_title(
+            f"{perturbation.capitalize()} perturbation: {scope_description}"
+            if scope_description else f"{perturbation.capitalize()} perturbation of {population}",
+            pad=14,
+        )
     ax.grid(axis="y", color="#D8DDD2", linewidth=0.8)
     ax.set_axisbelow(True)
     ax.spines[["top", "right"]].set_visible(False)
+    return has_test_results
+
+
+def _shared_angle_y_limits(
+    frame: pd.DataFrame, *, feature: str, population: str, perturbation: str
+) -> tuple[float, float] | None:
+    """Return one padded y-range covering all principal-angle metrics for a panel group."""
+    values = []
+    for metric in ANGLE_METRICS:
+        rows = _select_metric_rows(
+            frame, metric=metric, feature=feature, population=population, perturbation=perturbation
+        )
+        for column in ("mean", "q025", "q975"):
+            column_values = rows[column].to_numpy(dtype=float)
+            values.append(column_values[np.isfinite(column_values)])
+    values = np.concatenate(values)
+    if values.size == 0:
+        return None
+    low, high = float(values.min()), float(values.max())
+    padding = 0.08 * (high - low) if high > low else 0.05
+    return low - padding, high + padding
+
+
+def _plot_metric(
+    frame: pd.DataFrame,
+    *,
+    metric: str,
+    feature: str,
+    population: str,
+    population_color: str,
+    perturbation: str,
+    y_limits: tuple[float, float] | None,
+    output_path: Path,
+    tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
+    size_axis: int | None = None,
+    scope_description: str | None = None,
+) -> bool:
+    selected = _select_metric_rows(
+        frame, metric=metric, feature=feature, population=population, perturbation=perturbation
+    )
+    if selected.empty:
+        return False
+
+    plain = metric in ANGLE_METRICS
+    if plain:
+        y_limits = _shared_angle_y_limits(
+            frame, feature=feature, population=population, perturbation=perturbation
+        )
+    fig, ax = plt.subplots(
+        figsize=(9, 4.5) if plain else (9, 6),
+        layout="constrained",
+    )
+    has_test_results = _draw_metric_axis(
+        ax,
+        selected,
+        metric=metric,
+        feature=feature,
+        population=population,
+        population_color=population_color,
+        perturbation=perturbation,
+        y_limits=y_limits,
+        size_axis=size_axis,
+        scope_description=scope_description,
+        plain=plain,
+    )
     legend_title = None
     if has_test_results:
         legend_title = (
@@ -1084,12 +1388,71 @@ def _plot_metric(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path.with_suffix(".pdf"), bbox_inches="tight", pad_inches=0.3)
     fig.savefig(output_path, dpi=180, bbox_inches="tight", pad_inches=0.3)
+    # PGF last, because it strips the title and legend; the LaTeX caption supplies them.
+    _strip_caption_elements(fig)
     save_pgf_figure(
         fig,
         output_path.with_suffix(".pgf"),
         tex_system=tex_system,
-        reference_font_size=PLOT_FONT_SIZE,
     )
+    plt.close(fig)
+    return True
+
+
+DISTANCE_MEASURE_ACCURACY_METRICS = (
+    "Projection source-population accuracy (PC1-PC2)",
+    "Projection Euclidean source-population accuracy (PC1-PC2)",
+    "Projection Weighted Euclidean source-population accuracy (PC1-PC2)",
+)
+
+
+def _plot_distance_measure_panels(
+    frame: pd.DataFrame,
+    *,
+    feature: str,
+    population: str,
+    population_color: str,
+    perturbation: str,
+    y_limits: tuple[float, float] | None,
+    output_path: Path,
+    tex_system: str = DEFAULT_PGF_TEX_SYSTEM,
+) -> bool:
+    """Draw the three distance-measure accuracy panels side by side, without titles, legends or axis labels."""
+    selections = [
+        _select_metric_rows(
+            frame, metric=metric, feature=feature, population=population, perturbation=perturbation
+        )
+        for metric in DISTANCE_MEASURE_ACCURACY_METRICS
+    ]
+    if any(selected.empty for selected in selections):
+        return False
+
+    fig, axes = plt.subplots(
+        1,
+        len(DISTANCE_MEASURE_ACCURACY_METRICS),
+        figsize=(5.9, 2.9),
+        sharey=True,
+        layout="constrained",
+    )
+    for ax, metric, selected in zip(axes, DISTANCE_MEASURE_ACCURACY_METRICS, selections, strict=True):
+        _draw_metric_axis(
+            ax,
+            selected,
+            metric=metric,
+            feature=feature,
+            population=population,
+            population_color=population_color,
+            perturbation=perturbation,
+            y_limits=y_limits,
+        )
+        ax.set_xlabel("")
+        ax.set_ylabel("")
+        ax.set_title("")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path.with_suffix(".pdf"), bbox_inches="tight", pad_inches=0.1)
+    fig.savefig(output_path, dpi=180, bbox_inches="tight", pad_inches=0.1)
+    _strip_caption_elements(fig)
+    save_pgf_figure(fig, output_path.with_suffix(".pgf"), tex_system=tex_system)
     plt.close(fig)
     return True
 
@@ -1173,9 +1536,10 @@ def build_visualisation_report(
         )
         if "accuracy" in selected_tables:
             needed_metrics.add(WEIGHTED_ACCURACY)
-        plot_input = summary[summary["metric"].isin(needed_metrics)]
+        if "pcs-to-80pct-variance" in selected_tables:
+            needed_metrics.add(PCS_THRESHOLD_METRIC)
     plot_frame = build_plot_frame(plot_input, populations)
-    y_limits = _shared_y_limits(plot_frame, vertical_markers=fine_grained)
+    y_limits = _shared_y_limits(plot_frame)
     if target_selection:
         missing_targets = set(target_selection).difference(populations)
         if missing_targets:
@@ -1225,7 +1589,7 @@ def build_visualisation_report(
                 len(plot_keys),
             )
     population_colors = {}
-    if selected_plots is None or selected_plots:
+    if selected_plots is None or selected_plots or selected_tables:
         population_colors = {
             **load_population_colors(scenario, config_path),
             **load_perturbation_scope_colors(scenario, config_path),
@@ -1245,7 +1609,7 @@ def build_visualisation_report(
     summary.to_csv(output_dir / "stage07_metric_summary.tsv", sep="\t", index=False)
     plot_frame.to_csv(output_dir / "plot_data.tsv", sep="\t", index=False)
 
-    ranking_count = accuracy_count = assignment_count = 0
+    ranking_count = accuracy_count = pcs_count = assignment_count = 0
     if selected_tables:
         table_frame = plot_frame
         if perturbation_selection:
@@ -1268,9 +1632,12 @@ def build_visualisation_report(
             for name in set(table_selection):
                 if name == "assignments":
                     continue
-                metric = WEIGHTED_ACCURACY if name == "accuracy" else next(
-                    metric for metric in ANGLE_METRICS if METRIC_PLOTS[metric][1] == name
-                )
+                if name == "pcs-to-80pct-variance":
+                    metric = PCS_THRESHOLD_METRIC
+                else:
+                    metric = WEIGHTED_ACCURACY if name == "accuracy" else next(
+                        metric for metric in ANGLE_METRICS if METRIC_PLOTS[metric][1] == name
+                    )
                 candidates = table_frame[
                     (table_frame["metric"] == metric)
                     & (table_frame["_condition"] == "perturbed")
@@ -1282,6 +1649,8 @@ def build_visualisation_report(
                         candidates["population"].isin(target_populations)
                         & candidates["feature"].isin(projected_populations)
                     ]
+                elif name == "pcs-to-80pct-variance":
+                    candidates = candidates[candidates["population"].isin(model_populations)]
                 else:
                     candidates = candidates[
                         candidates["population"].isin(model_populations)
@@ -1304,18 +1673,29 @@ def build_visualisation_report(
             if angle_selection:
                 ranking_count = write_principal_angle_rankings(
                     table_frame, model_populations, output_dir / "tables", metrics=angle_selection,
-                    fractions=ranking_fractions,
+                    fractions=ranking_fractions, population_colors=population_colors, tex_system=tex_system,
                 )
             if "accuracy" in selected_tables:
                 accuracy_count = write_accuracy_tables(
                     table_frame[table_frame["population"].isin(target_populations)],
                     projected_populations, output_dir / "tables", scopes=scope_names,
+                    population_colors=population_colors, tex_system=tex_system,
                 )
-            LOGGER.info("Wrote %d principal-angle ranking tables and %d accuracy tables.", ranking_count, accuracy_count)
+            if "pcs-to-80pct-variance" in selected_tables:
+                pcs_count = write_pcs_threshold_tables(
+                    table_frame, model_populations, output_dir / "tables",
+                    population_colors=population_colors, tex_system=tex_system,
+                )
+            LOGGER.info(
+                "Wrote %d principal-angle ranking tables, %d accuracy tables and %d PCs-threshold tables.",
+                ranking_count, accuracy_count, pcs_count,
+            )
             if angle_selection and not ranking_count:
                 LOGGER.warning("No principal-angle results available for ranking tables.")
             if "accuracy" in selected_tables and not accuracy_count:
                 LOGGER.warning("No weighted-Euclidean accuracy results available for accuracy tables.")
+            if "pcs-to-80pct-variance" in selected_tables and not pcs_count:
+                LOGGER.warning("No PCs-threshold results available for PCs tables.")
         if "assignments" in selected_tables:
             assignment_reports = [
                 report for report in reports
@@ -1350,9 +1730,14 @@ def build_visualisation_report(
                     metrics_root=metrics_root, pca_root=pca_root, scopes=scope_names,
                     skip_unavailable=empirical,
                 )
+                write_removal_assignment_summary(
+                    output_dir / "tables" / "assignments" / "populations" / "remove_population",
+                    output_dir / "tables",
+                    population_colors=population_colors, tex_system=tex_system,
+                )
             LOGGER.info("Wrote %d weighted-Euclidean assignment tables.", assignment_count)
         if selected_plots == set():
-            if not (ranking_count or accuracy_count or assignment_count):
+            if not (ranking_count or accuracy_count or pcs_count or assignment_count):
                 raise ValueError("No selected tables could be generated.")
             return output_dir
 
@@ -1394,7 +1779,6 @@ def build_visualisation_report(
                         output_path=output_path,
                         tex_system=tex_system,
                         size_axis=size_axis,
-                        vertical_markers=fine_grained,
                         scope_description=(
                             "all populations" if population == "all" and population in scope_names else
                             f"populations with at least {population[2:]} individuals"
@@ -1402,6 +1786,27 @@ def build_visualisation_report(
                             f"scope {population}" if population in scope_names else None
                         ),
                     )
+
+    for population in target_populations:
+        for perturbation in PERTURBATION_KINDS:
+            for feature in sorted(plotting_frame["feature"].unique()):
+                if not all(
+                    ((plotting_frame["metric"] == metric) & (plotting_frame["feature"] == feature)).any()
+                    for metric in DISTANCE_MEASURE_ACCURACY_METRICS
+                ):
+                    continue
+                if _plot_distance_measure_panels(
+                    plotting_frame,
+                    feature=feature,
+                    population=population,
+                    population_color=population_colors[population],
+                    perturbation=perturbation,
+                    y_limits=y_limits.get((DISTANCE_MEASURE_ACCURACY_METRICS[0], feature)),
+                    output_path=output_dir / population / perturbation
+                    / f"assignment-accuracy-distance-measures_{feature}.png",
+                    tex_system=tex_system,
+                ):
+                    plots_written += 1
 
     if plots_written == 0:
         if ranking_count or accuracy_count or assignment_count:
