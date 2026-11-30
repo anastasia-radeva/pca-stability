@@ -7,15 +7,15 @@
 #SBATCH --cpus-per-task=20
 #SBATCH --mem=64G
 #SBATCH --time=24:00:00
-#SBATCH --partition=cascade.p
-#SBATCH --account=radevaaa
-#SBATCH --mail-user=anastasia.st.radeva@gmail.com
+#SBATCH --partition=<PARTITION>
+#SBATCH --account=<ACCOUNT>
+#SBATCH --mail-user=<EMAIL>
 #SBATCH --mail-type=ALL
 #SBATCH --exclusive
 
 # Four pathways can run concurrently, one per allocated node.
 
-export PROJECT="/hits/fast/cme/radevaaa/pca-stability"
+export PROJECT="/PATH/TO/pca-stability"
 export SMARTPCA_EXECUTABLE="$PROJECT/software/eigensoft/bin/smartpca"
 
 export WORKERS="${WORKERS:-18}"
@@ -27,5 +27,5 @@ export NUMEXPR_NUM_THREADS=1
 
 cd "$PROJECT"
 
-# Usage: sbatch src/pca_sbatch --scenario OutOfAfrica_3G09_chr22
+# Usage: sbatch src/pca_sbatch_template --scenario OutOfAfrica_3G09_chr22
 bash src/run_all_paths.sh "$@"
